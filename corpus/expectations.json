@@ -1,0 +1,18 @@
+{
+  "poi-category": { "minElements": 43 },
+  "poi-preset": { "minElements": 32 },
+  "poi-text": { "minElements": 15 },
+  "poi-attributes": { "minElements": 18 },
+  "poi-filter": { "minElements": 18 },
+  "transit-overpass": { "minElements": 1007 },
+  "alerts": { "minElements": 29 },
+  "junctions": { "minElements": 4 },
+  "landmarks": { "minElements": 8 },
+  "stop-area": { "minElements": 10 },
+  "place-lookup": { "minElements": 1 },
+  "hiking": { "minElements": 42 },
+  "nautical": { "minElements": 7 },
+  "neighborhoods": { "minElements": 56 },
+  "winter-sports": { "minElements": 8 },
+  "winter-sports-areas": { "minElements": 0 }
+}

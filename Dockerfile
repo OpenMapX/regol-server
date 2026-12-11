@@ -33,6 +33,7 @@ COPY --from=builder /out/regol-server /regol-server
 COPY --from=builder /out/fixture.gol /usr/share/regol/fixture.gol
 # The fixture GOL is OpenStreetMap data under the ODbL; its notice travels with it.
 COPY tests/fixtures/NOTICE /usr/share/regol/NOTICE
+COPY corpus/expectations.json /usr/share/regol/corpus-expectations.json
 COPY --from=builder /out/THIRD_PARTY_LICENSES.html /usr/share/doc/regol-server/THIRD_PARTY_LICENSES.html
 # A named volume at the data directory inherits this owner.
 COPY --from=builder --chown=65532:65532 /out/data /var/lib/regol

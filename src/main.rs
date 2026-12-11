@@ -8,7 +8,7 @@ use clap::{Parser, Subcommand};
 use regol_server::{
     builder::{self, SystemEnv},
     config::Config,
-    corpus::{self, Entry},
+    corpus::{self, Entry, Expectations},
     interpreter::{Interpreter, Limits},
     library::{LibraryHandle, Lifecycle, Progress},
     status,
@@ -35,7 +35,13 @@ enum Command {
     /// Exit 0 when the local server is ready.
     Healthcheck,
     /// Run every `ql` of a JSON corpus against the fixture GOL.
-    Corpus { file: PathBuf },
+    Corpus {
+        file: PathBuf,
+        /// Minimum element counts by entry ID. Defaults to the image's
+        /// `/usr/share/regol/corpus-expectations.json` when it exists.
+        #[arg(long)]
+        expectations: Option<PathBuf>,
+    },
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -58,7 +64,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             true => Ok(()),
             false => Err("regol-server is not ready".into()),
         },
-        Command::Corpus { file } => corpus(&file),
+        Command::Corpus { file, expectations } => corpus(&file, expectations),
     }
 }
 
@@ -82,11 +88,21 @@ fn build(
     Ok(())
 }
 
-fn corpus(file: &Path) -> Result<(), Box<dyn std::error::Error>> {
+fn corpus(file: &Path, expectations: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
     let entries: Vec<Entry> = serde_json::from_slice(&std::fs::read(file)?)?;
     let gol = std::env::var_os(corpus::FIXTURE_GOL_ENV)
         .map_or_else(|| PathBuf::from(corpus::FIXTURE_GOL), PathBuf::from);
-    let failures = corpus::check(&gol, &entries)?;
+    let expectations = expectations
+        .or_else(|| Some(PathBuf::from(corpus::EXPECTATIONS)).filter(|path| path.exists()));
+    let expectations: Expectations = match &expectations {
+        Some(path) => {
+            tracing::info!(file = %path.display(), "minimum element counts");
+            serde_json::from_slice(&std::fs::read(path)?)
+                .map_err(|e| format!("{}: {e}", path.display()))?
+        }
+        None => Expectations::default(),
+    };
+    let failures = corpus::check(&gol, &entries, &expectations)?;
     for (id, reason) in &failures {
         println!("FAIL {id}: {reason}");
     }
