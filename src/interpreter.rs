@@ -1,5 +1,5 @@
-//! `/api/interpreter`: request parsing, slots and queue, execution and the
-//! Overpass wording of errors.
+//! `/api/interpreter`: request parsing, admission, slots and queue, execution
+//! and the Overpass wording of errors.
 
 use std::{
     io::{self, Write},
@@ -37,9 +37,13 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(180);
 /// The largest response body, matching the OpenMapX client's cap.
 pub const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 /// The largest request body.
-const MAX_REQUEST_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_REQUEST_BYTES: usize = 1024 * 1024;
+/// Requests that may wait for a slot, per slot. Beyond that a request gets 429 at once.
+pub const WAITERS_PER_SLOT: usize = 4;
 /// `Retry-After` while no GOL is in service.
 pub const NOT_READY_RETRY_AFTER_SECONDS: u64 = 30;
+
+const BUSY: &str = "runtime error: All query slots are busy. Please retry later.";
 
 #[derive(Clone, Debug)]
 pub struct Limits {
@@ -67,9 +71,17 @@ impl Limits {
             .unwrap_or(DEFAULT_TIMEOUT)
             .min(self.max_timeout)
     }
+
+    /// Requests admitted to wait for a slot.
+    pub fn waiters(&self) -> usize {
+        self.slots
+            .saturating_mul(WAITERS_PER_SLOT)
+            .min(Semaphore::MAX_PERMITS)
+    }
 }
 
 /// The result of one query.
+#[derive(Debug)]
 pub enum Outcome {
     /// HTTP 200 with elements.
     Elements(Vec<u8>),
@@ -81,6 +93,56 @@ pub enum Outcome {
     /// answered like other runtime errors, with HTTP 400, so that OpenMapX can
     /// move on to a local Overpass.
     Failed(String),
+    /// The client went away before the answer was ready.
+    Cancelled,
+}
+
+/// When a query must stop: its deadline, counted from the request's arrival,
+/// or the client going away.
+#[derive(Clone, Debug)]
+pub struct Deadline {
+    at: Instant,
+    timeout: Duration,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Deadline {
+    /// `timeout` after `start`.
+    pub fn new(start: Instant, timeout: Duration) -> Self {
+        Self {
+            at: start + timeout,
+            timeout,
+            cancelled: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// The query's whole timeout, as the timeout remark reports it.
+    pub fn timeout(&self) -> Duration {
+        self.timeout
+    }
+
+    /// Stop the query at its next check.
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+
+    pub fn is_expired(&self) -> bool {
+        Instant::now() >= self.at
+    }
+}
+
+/// Cancels the query when the request's future is dropped, as when the client
+/// disconnects, so that the query gives its slot back at its next check.
+struct CancelOnDrop(Deadline);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
 }
 
 /// Compile QL, turning regol's `Line N: …` into Overpass's `line N: static error: …`.
@@ -106,36 +168,46 @@ pub fn budget_remark(detail: &str) -> String {
     format!("runtime error: Query run out of memory using about 0 MB of RAM. (regol: {detail})")
 }
 
-/// Execute a compiled query and serialise the answer, all within `timeout`.
+/// Execute a compiled query and serialise the answer, all before `deadline`.
 pub fn run(
     served: &Served,
     request: Request,
-    timeout: Duration,
+    deadline: &Deadline,
     pool: &rayon::ThreadPool,
 ) -> Outcome {
-    let deadline = Instant::now() + timeout;
-    let expired = AtomicBool::new(false);
-    let check = || {
-        if Instant::now() >= deadline {
-            expired.store(true, Ordering::Relaxed);
-            Err("regol-server: deadline reached".to_owned())
-        } else {
-            Ok(())
-        }
-    };
     let meta = ResponseMeta::new(served.timestamp_osm_base.clone());
     let remark = |remark: String| {
         let mut body = Vec::new();
         overpass_json::write_remark(&mut body, &meta, &remark).expect("write to memory");
         Outcome::Remark { body, remark }
     };
+    if deadline.is_cancelled() {
+        return Outcome::Cancelled;
+    }
+    // The time ran out while the request waited for a slot.
+    if deadline.is_expired() {
+        return remark(timeout_remark(deadline.timeout()));
+    }
 
+    let expired = AtomicBool::new(false);
+    let check = || {
+        if deadline.is_cancelled() {
+            Err("regol-server: the client went away".to_owned())
+        } else if deadline.is_expired() {
+            expired.store(true, Ordering::Relaxed);
+            Err("regol-server: deadline reached".to_owned())
+        } else {
+            Ok(())
+        }
+    };
     let mut groups = Groups(Vec::new());
     if let Err(message) =
         execute_stream_parallel(&served.library, request, &mut groups, &check, pool, &|_| {})
     {
-        return if expired.load(Ordering::Relaxed) {
-            remark(timeout_remark(timeout))
+        return if deadline.is_cancelled() {
+            Outcome::Cancelled
+        } else if expired.load(Ordering::Relaxed) {
+            remark(timeout_remark(deadline.timeout()))
         } else if is_budget_error(&message) {
             remark(budget_remark(&message))
         } else {
@@ -151,7 +223,8 @@ pub fn run(
     match overpass_json::write_response(&mut out, &meta, groups.0) {
         Ok(()) => Outcome::Elements(out.body),
         Err(error) => match classify(&error) {
-            Failure::TimedOut => remark(timeout_remark(timeout)),
+            Failure::Cancelled => Outcome::Cancelled,
+            Failure::TimedOut => remark(timeout_remark(deadline.timeout())),
             Failure::Budget(detail) => remark(budget_remark(&detail)),
             Failure::Other => Outcome::Failed(error.to_string()),
         },
@@ -183,6 +256,7 @@ pub fn is_budget_error(message: &str) -> bool {
 }
 
 enum Failure {
+    Cancelled,
     TimedOut,
     Budget(String),
     Other,
@@ -192,7 +266,9 @@ fn classify(error: &io::Error) -> Failure {
     let Some(inner) = error.get_ref() else {
         return Failure::Other;
     };
-    if inner.is::<TimedOut>() {
+    if inner.is::<Cancelled>() {
+        Failure::Cancelled
+    } else if inner.is::<TimedOut>() {
         Failure::TimedOut
     } else if inner.is::<TooLarge>() {
         Failure::Budget(TooLarge.to_string())
@@ -204,6 +280,10 @@ fn classify(error: &io::Error) -> Failure {
 }
 
 #[derive(Debug, thiserror::Error)]
+#[error("the client went away while the response was written")]
+struct Cancelled;
+
+#[derive(Debug, thiserror::Error)]
 #[error("deadline reached while writing the response")]
 struct TimedOut;
 
@@ -211,19 +291,25 @@ struct TimedOut;
 #[error("response exceeds {} MiB", MAX_RESPONSE_BYTES / 1024 / 1024)]
 struct TooLarge;
 
-/// An in-memory response that enforces the size cap and the deadline, so that
-/// a failure can still become a remark with no partial elements.
-struct Capped {
+/// An in-memory response that enforces the size cap, the deadline and
+/// cancellation, so that a failure can still become a remark with no partial
+/// elements.
+struct Capped<'d> {
     body: Vec<u8>,
-    deadline: Instant,
+    deadline: &'d Deadline,
     writes: u32,
 }
 
-impl Write for Capped {
+impl Write for Capped<'_> {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
         self.writes = self.writes.wrapping_add(1);
-        if self.writes.is_multiple_of(1024) && Instant::now() >= self.deadline {
-            return Err(io::Error::other(TimedOut));
+        if self.writes.is_multiple_of(1024) {
+            if self.deadline.is_cancelled() {
+                return Err(io::Error::other(Cancelled));
+            }
+            if self.deadline.is_expired() {
+                return Err(io::Error::other(TimedOut));
+            }
         }
         if self.body.len() + data.len() > MAX_RESPONSE_BYTES {
             return Err(io::Error::other(TooLarge));
@@ -284,6 +370,8 @@ pub struct Interpreter {
     handle: Arc<LibraryHandle>,
     limits: Limits,
     slots: Arc<Semaphore>,
+    /// Admission: requests that compile or wait for a slot.
+    waiting: Arc<Semaphore>,
     pool: Arc<rayon::ThreadPool>,
 }
 
@@ -297,6 +385,7 @@ impl Interpreter {
             .expect("start the query thread pool");
         Self {
             slots: Arc::new(Semaphore::new(limits.slots)),
+            waiting: Arc::new(Semaphore::new(limits.waiters())),
             handle,
             limits,
             pool: Arc::new(pool),
@@ -320,33 +409,48 @@ impl Interpreter {
     }
 
     async fn answer(&self, ql: String) -> Response {
-        let Some(served) = self.handle.current() else {
+        let arrived = Instant::now();
+        if self.handle.current().is_none() {
             return not_ready();
+        }
+        // At most `slots × WAITERS_PER_SLOT` requests compile or wait; the rest get 429 at once.
+        let Ok(admitted) = Arc::clone(&self.waiting).try_acquire_owned() else {
+            return error_page(StatusCode::TOO_MANY_REQUESTS, BUSY);
         };
-        let request = match compile(&ql) {
-            Ok(request) => request,
-            Err(message) => return error_page(StatusCode::BAD_REQUEST, &message),
+        let request = match tokio::task::spawn_blocking(move || compile(&ql)).await {
+            Ok(Ok(request)) => request,
+            Ok(Err(message)) => return error_page(StatusCode::BAD_REQUEST, &message),
+            Err(error) => return respond(Outcome::Failed(format!("compiler panic: {error}"))),
         };
         let timeout = self.limits.timeout_for(request.timeout());
+        // The query's time runs from the request's arrival, so that the queue
+        // wait and the execution together stay within its timeout.
+        let deadline = Deadline::new(arrived, timeout);
         // Like Overpass's dispatcher, wait for a slot, but never beyond the query's timeout.
-        let wait = self.limits.queue_wait.min(timeout);
+        let wait = self
+            .limits
+            .queue_wait
+            .min(timeout)
+            .saturating_sub(arrived.elapsed());
         let Ok(Ok(permit)) =
             tokio::time::timeout(wait, Arc::clone(&self.slots).acquire_owned()).await
         else {
-            return error_page(
-                StatusCode::TOO_MANY_REQUESTS,
-                "runtime error: All query slots are busy. Please retry later.",
-            );
+            return error_page(StatusCode::TOO_MANY_REQUESTS, BUSY);
         };
+        drop(admitted);
         // A swap may have happened while the request waited.
-        let served = self.handle.current().unwrap_or(served);
+        let Some(served) = self.handle.current() else {
+            return not_ready();
+        };
         let pool = Arc::clone(&self.pool);
+        let cancel = CancelOnDrop(deadline.clone());
         let outcome = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            run(&served, request, timeout, &pool)
+            run(&served, request, &deadline, &pool)
         })
         .await
         .unwrap_or_else(|error| Outcome::Failed(format!("query panic: {error}")));
+        drop(cancel);
         respond(outcome)
     }
 }
@@ -365,6 +469,10 @@ pub fn respond(outcome: Outcome) -> Response {
                 &format!("line 1: runtime error: {message}"),
             )
         }
+        Outcome::Cancelled => error_page(
+            StatusCode::BAD_REQUEST,
+            "line 1: runtime error: The request was cancelled.",
+        ),
     }
 }
 
@@ -381,32 +489,33 @@ async fn get_query(
     interpreter.answer(param.data).await
 }
 
-/// A form `data=` field, or the QL as the raw body.
+/// A form `data=` field, or, like Overpass, the QL as the raw body.
 async fn post_query(
     State(interpreter): State<Interpreter>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let form = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.starts_with("application/x-www-form-urlencoded"))
-        || body.starts_with(b"data=");
-    let ql = if form {
-        serde_urlencoded::from_bytes::<Vec<(String, String)>>(&body)
-            .ok()
-            .and_then(|fields| fields.into_iter().find(|(key, _)| key == "data"))
-            .map(|(_, value)| value)
-    } else {
-        String::from_utf8(body.to_vec()).ok()
-    };
-    match ql {
+    match query_from_body(&headers, &body) {
         Some(ql) => interpreter.answer(ql).await,
         None => error_page(
             StatusCode::BAD_REQUEST,
             "line 1: static error: The request carries no readable query in data.",
         ),
     }
+}
+
+fn query_from_body(headers: &HeaderMap, body: &[u8]) -> Option<String> {
+    let form = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("application/x-www-form-urlencoded"))
+        || body.starts_with(b"data=");
+    let data = form
+        .then(|| serde_urlencoded::from_bytes::<Vec<(String, String)>>(body).ok())
+        .flatten()
+        .and_then(|fields| fields.into_iter().find(|(key, _)| key == "data"))
+        .map(|(_, value)| value);
+    data.or_else(|| String::from_utf8(body.to_vec()).ok())
 }
 
 fn not_ready() -> Response {
@@ -500,5 +609,28 @@ mod tests {
         ] {
             assert!(!is_budget_error(message), "a budget: {message}");
         }
+    }
+
+    #[test]
+    fn form_without_data_is_raw_ql() {
+        let mut form = HeaderMap::new();
+        form.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/x-www-form-urlencoded"),
+        );
+        let ql = "[out:json];node(1,2,3,4);out;";
+        assert_eq!(query_from_body(&form, ql.as_bytes()).as_deref(), Some(ql));
+        assert_eq!(
+            query_from_body(&form, b"data=node(1%2C2%2C3%2C4)%3Bout%3B").as_deref(),
+            Some("node(1,2,3,4);out;")
+        );
+        assert_eq!(
+            query_from_body(&HeaderMap::new(), b"data=out%3B").as_deref(),
+            Some("out;")
+        );
+        assert_eq!(
+            query_from_body(&HeaderMap::new(), ql.as_bytes()).as_deref(),
+            Some(ql)
+        );
     }
 }

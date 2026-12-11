@@ -140,7 +140,8 @@ fn query(served: &regol_server::library::Served) -> usize {
         .build()
         .unwrap();
     let request = interpreter::compile(QUERY).unwrap();
-    match interpreter::run(served, request, Duration::from_secs(60), &pool) {
+    let deadline = interpreter::Deadline::new(std::time::Instant::now(), Duration::from_secs(60));
+    match interpreter::run(served, request, &deadline, &pool) {
         Outcome::Elements(body) => {
             let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
             value["elements"].as_array().unwrap().len()

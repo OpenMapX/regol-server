@@ -14,6 +14,8 @@ use regol_server::{
 use serde_json::Value;
 
 const QUERY: &str = "[out:json];node[amenity=fuel](51.16,6.60,51.24,6.80);out body 3;";
+/// A query that takes about a second on the fixture in a debug build.
+const SLOW: &str = "[out:json];node(51.16,6.60,51.24,6.80)->.a;way(bn.a);out count;";
 
 fn limits() -> Limits {
     Limits {
@@ -196,6 +198,136 @@ async fn queue_wait_never_exceeds_query_timeout() {
     assert!(
         waited >= Duration::from_millis(900) && waited < Duration::from_secs(5),
         "{waited:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn four_parallel_queries_on_two_slots_all_answer() {
+    // Review Focus 5: a burst of four navigation queries on a 2-core box.
+    let (router, interpreter) = ready(limits());
+    let busy = Arc::clone(interpreter.slots())
+        .acquire_many_owned(2)
+        .await
+        .unwrap();
+    let requests: Vec<_> = (0..4)
+        .map(|_| {
+            let router = router.clone();
+            tokio::spawn(async move { send(&router, post_form(QUERY)).await.0 })
+        })
+        .collect();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        requests.iter().all(|request| !request.is_finished()),
+        "a request did not wait for a slot"
+    );
+    drop(busy);
+    for request in requests {
+        assert_eq!(request.await.unwrap(), StatusCode::OK);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn admission_refuses_beyond_four_waiters_per_slot() {
+    let (router, interpreter) = ready(Limits {
+        slots: 1,
+        ..limits()
+    });
+    let busy = Arc::clone(interpreter.slots())
+        .acquire_owned()
+        .await
+        .unwrap();
+    let waiting: Vec<_> = (0..interpreter::WAITERS_PER_SLOT)
+        .map(|_| {
+            let router = router.clone();
+            tokio::spawn(async move { send(&router, post_form(QUERY)).await.0 })
+        })
+        .collect();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(waiting.iter().all(|request| !request.is_finished()));
+
+    // One more is refused at once instead of waiting.
+    let started = Instant::now();
+    let (status, _, _) = send(&router, post_form(QUERY)).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(started.elapsed() < Duration::from_secs(2));
+
+    drop(busy);
+    for request in waiting {
+        assert_eq!(request.await.unwrap(), StatusCode::OK);
+    }
+}
+
+#[tokio::test]
+async fn request_body_is_capped_at_one_mib() {
+    let (router, _) = ready(limits());
+    let body = vec![b' '; interpreter::MAX_REQUEST_BYTES + 1];
+    let request = axum::http::Request::post("/api/interpreter")
+        .body(axum::body::Body::from(body))
+        .unwrap();
+    assert_eq!(
+        send(&router, request).await.0,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queue_wait_counts_against_the_query_timeout() {
+    let (router, interpreter) = ready(Limits {
+        slots: 1,
+        ..limits()
+    });
+    let busy = Arc::clone(interpreter.slots())
+        .acquire_owned()
+        .await
+        .unwrap();
+    let started = Instant::now();
+    let ql = SLOW.replace("[out:json]", "[out:json][timeout:1]");
+    let request = tokio::spawn(async move { send(&router, post_form(&ql)).await });
+    // The slot frees after 900 ms of the query's 1 s; only 100 ms remain to run.
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    drop(busy);
+    let (status, _, body) = request.await.unwrap();
+    let elapsed = started.elapsed();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        json(&body)["remark"],
+        "runtime error: Query timed out in \"query\" at line 1 after 1 seconds."
+    );
+    assert!(elapsed < Duration::from_millis(1500), "{elapsed:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn disconnect_frees_the_slot() {
+    let (router, interpreter) = ready(Limits {
+        slots: 1,
+        ..limits()
+    });
+    let slots = Arc::clone(interpreter.slots());
+    let started = Instant::now();
+    let (status, _, _) = send(&router, post_form(SLOW)).await;
+    let full = started.elapsed();
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        full > Duration::from_millis(300),
+        "the slow query took only {full:?}; pick a slower one"
+    );
+
+    // The client goes away 100 ms into the query: hyper then drops the handler's future.
+    let started = Instant::now();
+    let request = tokio::spawn(async move { send(&router, post_form(SLOW)).await });
+    while slots.available_permits() == 1 {
+        assert!(started.elapsed() < Duration::from_secs(5), "never started");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    request.abort();
+    while slots.available_permits() == 0 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let held = started.elapsed();
+    assert!(
+        held < full / 2,
+        "the slot stayed taken for {held:?} of the query's {full:?}"
     );
 }
 

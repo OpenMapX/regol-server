@@ -1,11 +1,14 @@
 //! `corpus <file>`: run every query of a corpus against the fixture GOL.
 
-use std::{path::Path, time::Duration};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use serde::Deserialize;
 
 use crate::{
-    interpreter::{self, Outcome},
+    interpreter::{self, Deadline, Outcome},
     library::{Served, open_gol},
 };
 
@@ -39,11 +42,13 @@ pub fn check(gol: &Path, entries: &[Entry]) -> Result<Vec<(String, String)>, Str
                 let timeout = request
                     .timeout()
                     .map_or(interpreter::DEFAULT_TIMEOUT, Duration::from_secs);
-                match interpreter::run(&served, request, timeout, &pool) {
+                let deadline = Deadline::new(Instant::now(), timeout);
+                match interpreter::run(&served, request, &deadline, &pool) {
                     Outcome::Elements(_) => None,
                     Outcome::Remark { remark, .. } => Some(format!("remark {remark}")),
                     Outcome::Refused(message) => Some(format!("400 {message}")),
                     Outcome::Failed(message) => Some(format!("400 internal: {message}")),
+                    Outcome::Cancelled => Some("cancelled".into()),
                 }
             }
         };
