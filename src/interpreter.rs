@@ -158,12 +158,28 @@ pub fn run(
     }
 }
 
+/// The regol-overpass messages that report a data-dependent budget, in lower
+/// case. regol's own `Error::Limit` reads `resource limit exceeded: …`. Limits
+/// on the shape of the query, such as nesting depth, and invalid data are not
+/// budgets and stay runtime errors.
+const BUDGET_MESSAGES: &[&str] = &[
+    "resource limit exceeded:",
+    "intermediate feature limit reached",
+    "reference vertex limit",
+    "exceed the query memory budget",
+    "exceeds the deduplication memory budget",
+    "exceeds the intermediate feature budget",
+    "exceeds the work budget",
+    "exceed the probe budget",
+    "exceeds the named-area lookup limit",
+];
+
 /// regol-overpass reports its budgets as messages.
-fn is_budget_error(message: &str) -> bool {
-    ["limit reached", "budget", "resource limit exceeded"]
+pub fn is_budget_error(message: &str) -> bool {
+    let message = message.to_lowercase();
+    BUDGET_MESSAGES
         .iter()
         .any(|needle| message.contains(needle))
-        || (message.contains("exceeds") && message.contains("limit"))
 }
 
 enum Failure {
@@ -435,4 +451,54 @@ fn escape(text: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The budget messages of the pinned regol-overpass and regol, verbatim.
+    /// `tests/budget_messages.rs` finds them in the pinned source, so that a
+    /// pin bump that changes one fails there.
+    #[test]
+    fn budget_messages_are_remarks() {
+        for message in [
+            "$set1: intermediate feature limit reached. Narrow the set or use a smaller bounding box.",
+            "Intermediate sets exceed the query memory budget. Narrow the selectors or use a smaller bounding box.",
+            "Foreach exceeds the work budget. Narrow the input sets or reduce the radius.",
+            "Foreach exceeds the intermediate feature budget. Narrow the input sets.",
+            "Counting exceeds the deduplication memory budget. Narrow the selectors or use a smaller bounding box.",
+            "Reference vertex limit reached. Narrow the set or use a smaller bounding box.",
+            "Reference vertex limit reached. Narrow the set or its bounds.",
+            "$set1: reference vertex limit reached.",
+            "wide polygon exceeds the reference vertex limit",
+            "polar polygon exceeds the reference vertex limit",
+            "polar band exceeds the reference vertex limit",
+            "Named-area lookups exceed the probe budget. Use fewer or more specific names.",
+            "This name exceeds the named-area lookup limit.",
+            "$set1: resource limit exceeded: way coordinates",
+            "resource limit exceeded: spatial traversal steps",
+        ] {
+            assert!(is_budget_error(message), "not a budget: {message}");
+        }
+    }
+
+    #[test]
+    fn data_and_shape_errors_are_not_budgets() {
+        for message in [
+            "invalid GOL at 0x1f: string exceeds format limit",
+            "invalid GOL at 0x1f: tile depth exceeds zoom levels",
+            "invalid GOL at 0x1f: coordinate delta exceeds coordinate domain",
+            "invalid GOL at 0x60: zoom step exceeds three",
+            "The area index file areas.idx exceeds 4096 bytes.",
+            "An Overpass selection exceeds the search window limit.",
+            "Foreach block nesting limit reached.",
+            "Foreach statement limit reached.",
+            "Per-feature condition nesting limit reached.",
+            "Per-feature condition limit reached.",
+            "tile 1/2/3 is missing or not current",
+        ] {
+            assert!(!is_budget_error(message), "a budget: {message}");
+        }
+    }
 }
