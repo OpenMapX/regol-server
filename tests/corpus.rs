@@ -7,17 +7,6 @@ use std::{
 
 use serde_json::Value;
 
-/// Corpus entries that the pinned regol cannot run yet, with the exact failure.
-/// The test fails when one of them starts to pass, so the list stays current.
-///
-/// `poi-preset-empty` is the defensive empty union `(\n);` that
-/// `buildPresetQuery({})` emits. Overpass answers it with no elements; regol's
-/// compiler refuses an empty union.
-const KNOWN_GAPS: &[(&str, &str)] = &[(
-    "poi-preset-empty",
-    "400 line 2: static error: A union needs at least one selection.",
-)];
-
 fn corpus(file: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_regol-server"))
         .arg("corpus")
@@ -42,24 +31,15 @@ fn failures(output: &Output) -> Vec<String> {
 #[test]
 fn corpus_all_pass() {
     let output = corpus(&committed_corpus());
-    let expected: Vec<String> = KNOWN_GAPS
-        .iter()
-        .map(|(id, reason)| format!("{id}: {reason}"))
-        .collect();
-    assert_eq!(
-        failures(&output),
-        expected,
-        "{}",
-        String::from_utf8_lossy(&output.stdout)
-    );
-    assert_eq!(output.status.success(), expected.is_empty());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(failures(&output).is_empty(), "{stdout}");
+    assert!(output.status.success(), "{stdout}");
 }
 
 #[test]
 fn corpus_reports_failures() {
     let mut entries: Vec<Value> =
         serde_json::from_slice(&std::fs::read(committed_corpus()).unwrap()).unwrap();
-    entries.retain(|entry| KNOWN_GAPS.iter().all(|(id, _)| entry["id"] != *id));
     let passing = entries.len();
     entries.push(serde_json::json!({ "id": "bare-id", "caller": "test", "ql": "node(1);out;" }));
     let file = tempfile::NamedTempFile::new().unwrap();

@@ -80,9 +80,7 @@ target directory; no GOL is committed. Regenerate the serialisation goldens with
 `UPDATE_GOLDEN=1 cargo test --test serialize` and review the diff.
 
 `corpus/openmapx.json` is a copy of OpenMapX's `scripts/osm-query-corpus.json`.
-`tests/corpus.rs` lists the entries the pinned regol cannot run yet; at present
-that is `poi-preset-empty`, the empty union `(\n);`, which Overpass answers with
-no elements and regol refuses.
+`tests/corpus.rs` runs every entry and expects all of them to pass.
 
 ## Workflows
 
