@@ -1,0 +1,39 @@
+[package]
+name = "regol-server"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+license = "Apache-2.0"
+repository = "https://github.com/OpenMapX/regol-server"
+description = "Overpass-compatible HTTP server over regol GOL snapshots"
+
+[dependencies]
+regol = { version = "0.4.1", features = ["mmap", "build"] }
+regol-overpass = "0.4.1"
+axum = "0.8"
+tokio = { version = "1", features = ["full"] }
+rayon = "1.12"
+arc-swap = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_urlencoded = "0.7"
+clap = { version = "4", features = ["derive"] }
+time = { version = "0.3", features = ["formatting", "parsing", "serde", "macros"] }
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+prost = "0.14"
+flate2 = "1"
+
+[dev-dependencies]
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+
+[patch.crates-io]
+regol = { git = "https://github.com/OpenMapX/regol", rev = "61a9244e319efb4f7f63ee4a787f729cacc50629" }
+regol-overpass = { git = "https://github.com/OpenMapX/regol", rev = "61a9244e319efb4f7f63ee4a787f729cacc50629" }
+
+[profile.release]
+lto = "thin"
+strip = true
