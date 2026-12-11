@@ -422,6 +422,18 @@ impl<E: Env> Lifecycle<E> {
             self.failures = 0;
             self.retry_at = None;
             self.failed = None;
+            // The failure is history. If the source is back to the served one,
+            // nothing else would clear the status or the recorded backoff.
+            if self.handle.current().is_some() {
+                self.progress.set(BuildState::Idle);
+            }
+            let recorded = Recorded {
+                serving: self.state.clone(),
+                backoff: None,
+            };
+            if let Err(e) = recorded.store(&self.config.data_dir) {
+                tracing::warn!("cannot clear the build backoff in {STATE_FILE}: {e}");
+            }
         }
         if self.retry_at.is_some_and(|at| self.env.now() < at) {
             return Poll::BackingOff;

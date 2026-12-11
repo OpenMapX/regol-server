@@ -585,6 +585,41 @@ fn corrected_source_resets_the_backoff() {
 }
 
 #[test]
+fn reverting_to_the_served_source_clears_the_failure() {
+    let setup = Setup::new();
+    let env = MockEnv::new();
+    let mut lifecycle = setup.serving(&env);
+    let served = setup.config.osm_source.with_extension("served");
+    std::fs::hard_link(&setup.config.osm_source, &served).unwrap();
+    env.fail.store(true, Ordering::SeqCst);
+    setup.replace_source(b"broken");
+    assert_eq!(lifecycle.poll(), Poll::Pending);
+    assert!(matches!(lifecycle.poll(), Poll::Failed(_)));
+    assert_eq!(lifecycle.poll(), Poll::BackingOff);
+
+    // The operator puts the served file back: its inode, size and mtime.
+    std::fs::rename(&served, &setup.config.osm_source).unwrap();
+    assert_eq!(lifecycle.poll(), Poll::Unchanged);
+    assert_eq!(setup.progress.get(), BuildState::Idle);
+    let recorded = Recorded::load(&setup.config.data_dir).unwrap();
+    assert_eq!(recorded.backoff, None);
+    assert_eq!(recorded.serving.map(|state| state.gol), setup.served_gol());
+    drop(lifecycle);
+
+    // And it stays cleared across a restart.
+    let restarted = Setup {
+        handle: Arc::new(LibraryHandle::default()),
+        progress: Arc::new(Progress::default()),
+        ..setup
+    };
+    let mut lifecycle = restarted.lifecycle(env.clone());
+    lifecycle.start();
+    assert_eq!(restarted.progress.get(), BuildState::Idle);
+    assert_eq!(lifecycle.poll(), Poll::Unchanged);
+    assert_eq!(env.builds(), 2);
+}
+
+#[test]
 fn recorded_gol_must_be_a_file_name() {
     let setup = Setup::new();
     let env = MockEnv::new();
