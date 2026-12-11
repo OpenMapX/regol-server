@@ -352,6 +352,13 @@ async fn disconnect_frees_the_slot() {
 }
 
 #[test]
+fn deadline_beyond_instant_range_never_expires() {
+    let deadline = interpreter::Deadline::new(Instant::now(), Duration::MAX);
+    assert!(!deadline.is_expired());
+    assert_eq!(deadline.timeout(), Duration::MAX);
+}
+
+#[test]
 fn internal_failure_is_a_runtime_error_400() {
     let response = interpreter::respond(Outcome::Failed(
         "way 7: node IDs and geometry are not aligned".into(),

@@ -101,7 +101,8 @@ pub enum Outcome {
 /// or the client going away.
 #[derive(Clone, Debug)]
 pub struct Deadline {
-    at: Instant,
+    /// `None` when `start + timeout` is beyond what `Instant` can hold: never.
+    at: Option<Instant>,
     timeout: Duration,
     cancelled: Arc<AtomicBool>,
 }
@@ -110,7 +111,7 @@ impl Deadline {
     /// `timeout` after `start`.
     pub fn new(start: Instant, timeout: Duration) -> Self {
         Self {
-            at: start + timeout,
+            at: start.checked_add(timeout),
             timeout,
             cancelled: Arc::new(AtomicBool::new(false)),
         }
@@ -131,7 +132,7 @@ impl Deadline {
     }
 
     pub fn is_expired(&self) -> bool {
-        Instant::now() >= self.at
+        self.at.is_some_and(|at| Instant::now() >= at)
     }
 }
 

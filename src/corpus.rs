@@ -9,6 +9,7 @@ use std::{
 use serde::Deserialize;
 
 use crate::{
+    config,
     interpreter::{self, Deadline, Outcome},
     library::{Served, open_gol},
 };
@@ -59,9 +60,11 @@ pub fn check(
         let failure = match interpreter::compile(&entry.ql) {
             Err(message) => Some(format!("400 {message}")),
             Ok(request) => {
+                // Capped like the server's `[timeout:…]`, at the largest cap it accepts.
                 let timeout = request
                     .timeout()
-                    .map_or(interpreter::DEFAULT_TIMEOUT, Duration::from_secs);
+                    .map_or(interpreter::DEFAULT_TIMEOUT, Duration::from_secs)
+                    .min(Duration::from_secs(config::MAX_TIMEOUT_SECONDS));
                 let deadline = Deadline::new(Instant::now(), timeout);
                 match interpreter::run(&served, request, &deadline, &pool) {
                     Outcome::Elements(body) => {
