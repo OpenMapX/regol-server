@@ -48,7 +48,7 @@ Errors use Overpass's wording:
   429. A request whose slot comes with less than half its timeout left also
   gets 429 instead of running into the timeout remark: a remark would end
   OpenMapX's engine chain, while a 429 lets it move on. At most four requests
-  per slot wait; any more get 429 at once.
+  per slot compile or wait; any more get 429 at once.
 - A client that disconnects cancels its query, which gives its slot back at
   its next check.
 - Without a GOL, queries get 503 with `Retry-After: 30`.

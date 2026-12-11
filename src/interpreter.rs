@@ -417,10 +417,20 @@ impl Interpreter {
         let Ok(admitted) = Arc::clone(&self.waiting).try_acquire_owned() else {
             return busy();
         };
-        let request = match tokio::task::spawn_blocking(move || compile(&ql)).await {
-            Ok(Ok(request)) => request,
-            Ok(Err(message)) => return error_page(StatusCode::BAD_REQUEST, &message),
+        // The compilation holds the admission permit until it ends, even when
+        // the client goes away and this future is dropped.
+        let (admitted, compiled) = match tokio::task::spawn_blocking(move || {
+            let compiled = compile(&ql);
+            (admitted, compiled)
+        })
+        .await
+        {
+            Ok(result) => result,
             Err(error) => return respond(Outcome::Failed(format!("compiler panic: {error}"))),
+        };
+        let request = match compiled {
+            Ok(request) => request,
+            Err(message) => return error_page(StatusCode::BAD_REQUEST, &message),
         };
         let timeout = self.limits.timeout_for(request.timeout());
         // The query's time runs from the request's arrival, so that the queue
