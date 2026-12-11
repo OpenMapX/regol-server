@@ -17,6 +17,17 @@ env:
   RUST_TOOLCHAIN: "1.91"
 
 jobs:
+  pins:
+    name: regol revision and licence lists
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # cargo-deny's allow-git ignores `?rev=`; this asserts the locked revision.
+      - run: python3 scripts/check-pins.py
+
   rust:
     name: fmt, clippy, test and deny
     runs-on: ubuntu-24.04
