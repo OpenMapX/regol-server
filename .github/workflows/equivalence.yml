@@ -26,15 +26,19 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends osmium-tool
-          mkdir -p work/overpass-osm work/regol-osm work/regol-data
+          mkdir -p work/overpass-osm work/overpass-db work/regol-osm work/regol-data
           osmium cat tests/fixtures/area.osm.pbf -o work/overpass-osm/area.osm.bz2
           osmium cat tests/fixtures/area.osm.pbf -f opl | cut -d ' ' -f 1 > work/present-ids.txt
           cp tests/fixtures/area.osm.pbf work/regol-osm/data.osm.pbf
 
+      # Without a mounted /db, the image's own /db stays mode 0700, fcgiwrap
+      # (user nginx) cannot reach the dispatcher socket, and every query answers
+      # 200 with an HTML "Permission denied" page. OpenMapX bind-mounts /db too.
       - name: Start Overpass
         run: |
           docker run --detach --name overpass --publish 127.0.0.1:12345:80 \
             --volume "$PWD/work/overpass-osm:/osm:ro" \
+            --volume "$PWD/work/overpass-db:/db" \
             --env OVERPASS_MODE=init \
             --env OVERPASS_META=no \
             --env OVERPASS_PLANET_URL=file:///osm/area.osm.bz2 \
@@ -60,12 +64,13 @@ jobs:
             --volume "$PWD/work/regol-data:/var/lib/regol" \
             regol-server:equivalence
 
+      # Both engines must answer a query with JSON: an error page also answers 200.
       - name: Wait for both engines
         run: |
-          ready() { curl --silent --fail --output /dev/null "$1"; }
+          query='data=%5Bout%3Ajson%5D%3Bnode(51.2%2C6.7%2C51.21%2C6.71)%3Bout%20count%3B'
+          ready() { curl --silent --fail "$1/api/interpreter?$query" | grep -q '"elements"'; }
           for _ in $(seq 1 180); do
-            if ready http://127.0.0.1:8084/api/status \
-              && ready "http://127.0.0.1:12345/api/interpreter?data=%5Bout%3Ajson%5D%3Bnode(51.2%2C6.7%2C51.21%2C6.71)%3Bout%20count%3B"; then
+            if ready http://127.0.0.1:8084 && ready http://127.0.0.1:12345; then
               exit 0
             fi
             sleep 10
