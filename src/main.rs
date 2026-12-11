@@ -99,12 +99,24 @@ fn corpus(file: &Path) -> Result<(), Box<dyn std::error::Error>> {
 async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error>> {
     let handle = Arc::new(LibraryHandle::default());
     let progress = Arc::new(Progress::default());
-    Lifecycle::run(
+    let lifecycle = Lifecycle::run(
         config.clone(),
         Arc::clone(&handle),
         Arc::clone(&progress),
         SystemEnv::current()?,
     )?;
+    // The lifecycle catches a panic in each poll. Should its thread still end,
+    // exit, so that the container restarts instead of serving a stale GOL forever.
+    std::thread::Builder::new()
+        .name("regol-lifecycle-watch".into())
+        .spawn(move || {
+            let result = lifecycle.join();
+            tracing::error!(
+                panicked = result.is_err(),
+                "the GOL lifecycle thread ended; exiting"
+            );
+            std::process::exit(70);
+        })?;
     let interpreter = Interpreter::new(handle, Limits::from_config(&config));
     let listener = tokio::net::TcpListener::bind(config.listen).await?;
     tracing::info!(listen = %config.listen, "serving");

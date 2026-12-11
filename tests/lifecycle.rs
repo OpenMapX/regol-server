@@ -15,7 +15,7 @@ use regol_server::{
     builder::{self, Env, SystemEnv},
     config::Config,
     interpreter::{self, Interpreter, Limits, Outcome},
-    library::{BuildState, LibraryHandle, Lifecycle, Poll, Progress, STATE_FILE, State},
+    library::{BuildState, LibraryHandle, Lifecycle, Poll, Progress, Recorded, STATE_FILE, State},
 };
 
 const QUERY: &str = "[out:json];node[amenity=fuel](51.16,6.60,51.24,6.80);out body;";
@@ -27,6 +27,7 @@ struct MockEnv {
     free: Arc<AtomicU64>,
     builds: Arc<AtomicUsize>,
     fail: Arc<AtomicBool>,
+    panic: Arc<AtomicBool>,
 }
 
 impl MockEnv {
@@ -38,6 +39,7 @@ impl MockEnv {
             free: Arc::new(AtomicU64::new(u64::MAX)),
             builds: Arc::new(AtomicUsize::new(0)),
             fail: Arc::new(AtomicBool::new(false)),
+            panic: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -63,6 +65,9 @@ impl Env for MockEnv {
         self.builds.fetch_add(1, Ordering::SeqCst);
         if self.fail.load(Ordering::SeqCst) {
             return Err("mock build failure".into());
+        }
+        if self.panic.load(Ordering::SeqCst) {
+            panic!("mock build panic");
         }
         std::fs::copy(common::fixture_path(), out)
             .map(|_| ())
@@ -415,4 +420,121 @@ fn state_file_is_camel_case() {
     for key in ["dev", "ino", "size", "mtimeNs", "replicationTimestamp"] {
         assert!(value["source"].get(key).is_some(), "{key} in {text}");
     }
+}
+
+#[test]
+fn panicking_build_backs_off() {
+    let setup = Setup::new();
+    let env = MockEnv::new();
+    let mut lifecycle = setup.serving(&env);
+    let gol = setup.served_gol().unwrap();
+
+    env.panic.store(true, Ordering::SeqCst);
+    setup.replace_source(b"version 2");
+    assert_eq!(lifecycle.poll(), Poll::Pending);
+    let Poll::Failed(message) = lifecycle.poll() else {
+        panic!("the panic was not a failed build");
+    };
+    assert!(message.contains("mock build panic"), "{message}");
+    assert_eq!(setup.progress.get(), BuildState::Failed(message));
+    assert_eq!(setup.served_gol(), Some(gol));
+    assert_eq!(lifecycle.poll(), Poll::BackingOff);
+
+    env.panic.store(false, Ordering::SeqCst);
+    env.advance(Duration::from_secs(5 * 60));
+    assert_eq!(lifecycle.poll(), Poll::Built);
+    assert_eq!(env.builds(), 3);
+}
+
+#[test]
+fn backoff_survives_a_restart() {
+    let setup = Setup::new();
+    let env = MockEnv::new();
+    let mut lifecycle = setup.serving(&env);
+    env.fail.store(true, Ordering::SeqCst);
+    setup.replace_source(b"version 2");
+    assert_eq!(lifecycle.poll(), Poll::Pending);
+    assert!(matches!(lifecycle.poll(), Poll::Failed(_)));
+    let recorded = Recorded::load(&setup.config.data_dir).unwrap();
+    let backoff = recorded.backoff.expect("the backoff in state.json");
+    assert_eq!(backoff.failures, 1);
+    assert_eq!(backoff.message, "mock build failure");
+    assert!(
+        recorded.serving.is_some(),
+        "the GOL in service stays recorded"
+    );
+    drop(lifecycle);
+
+    // As after an OOM kill: the restarted server serves the old GOL and waits.
+    let restarted = Setup {
+        handle: Arc::new(LibraryHandle::default()),
+        progress: Arc::new(Progress::default()),
+        ..setup
+    };
+    let mut lifecycle = restarted.lifecycle(env.clone());
+    lifecycle.start();
+    assert!(restarted.served_gol().is_some());
+    assert!(matches!(restarted.progress.get(), BuildState::Failed(_)));
+    assert_eq!(lifecycle.poll(), Poll::BackingOff);
+    assert_eq!(env.builds(), 2);
+
+    // The retry of the same source needs no second stable poll, and counts on.
+    env.advance(Duration::from_secs(5 * 60));
+    assert!(matches!(lifecycle.poll(), Poll::Failed(_)));
+    assert_eq!(env.builds(), 3);
+    let backoff = Recorded::load(&restarted.config.data_dir)
+        .unwrap()
+        .backoff
+        .unwrap();
+    assert_eq!(backoff.failures, 2);
+
+    env.fail.store(false, Ordering::SeqCst);
+    env.advance(Duration::from_secs(10 * 60));
+    assert_eq!(lifecycle.poll(), Poll::Built);
+    assert_eq!(
+        Recorded::load(&restarted.config.data_dir).unwrap().backoff,
+        None
+    );
+}
+
+#[test]
+fn corrected_source_resets_the_backoff() {
+    let setup = Setup::new();
+    let env = MockEnv::new();
+    let mut lifecycle = setup.serving(&env);
+    env.fail.store(true, Ordering::SeqCst);
+    setup.replace_source(b"broken");
+    assert_eq!(lifecycle.poll(), Poll::Pending);
+    assert!(matches!(lifecycle.poll(), Poll::Failed(_)));
+    assert_eq!(lifecycle.poll(), Poll::BackingOff);
+
+    // A fixed file replaces the broken one: no waiting out the backoff,
+    // but the usual second stable poll.
+    env.fail.store(false, Ordering::SeqCst);
+    setup.replace_source(b"fixed");
+    assert_eq!(lifecycle.poll(), Poll::Pending);
+    assert_eq!(lifecycle.poll(), Poll::Built);
+}
+
+#[test]
+fn recorded_gol_must_be_a_file_name() {
+    let setup = Setup::new();
+    let env = MockEnv::new();
+    drop(setup.serving(&env));
+    // A GOL outside the data directory.
+    let outside = setup.config.data_dir.with_file_name("outside.gol");
+    std::fs::copy(common::fixture_path(), &outside).unwrap();
+    let mut state = State::load(&setup.config.data_dir).unwrap().unwrap();
+    state.gol = "../outside.gol".into();
+    state.store(&setup.config.data_dir).unwrap();
+
+    let restarted = Setup {
+        handle: Arc::new(LibraryHandle::default()),
+        progress: Arc::new(Progress::default()),
+        ..setup
+    };
+    let mut lifecycle = restarted.lifecycle(env.clone());
+    lifecycle.start();
+    assert_eq!(restarted.served_gol(), None);
+    assert!(outside.exists());
 }

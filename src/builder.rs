@@ -112,6 +112,13 @@ pub fn rfc3339(time: SystemTime) -> String {
         .expect("format a UTC time")
 }
 
+/// The inverse of [`rfc3339`].
+pub fn parse_rfc3339(text: &str) -> Result<SystemTime, String> {
+    OffsetDateTime::parse(text, &Rfc3339)
+        .map(SystemTime::from)
+        .map_err(|e| format!("{text:?} is not an RFC 3339 time: {e}"))
+}
+
 /// The `osmosis_replication_timestamp` of a PBF's header block, if it has one.
 pub fn replication_timestamp(pbf: &Path) -> io::Result<Option<String>> {
     let mut file = File::open(pbf)?;
