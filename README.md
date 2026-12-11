@@ -141,7 +141,11 @@ crates to that revision, and that `deny.toml`'s licence list matches
 regol-overpass reports its budgets only as message text.
 `tests/budget_messages.rs` reads the pinned regol-overpass source and fails
 when a limit message appears, disappears or is classified wrongly; classify a
-new one in that test and in `BUDGET_MESSAGES` in `src/interpreter.rs`.
+new one in that test and in `BUDGET_MESSAGES` in `src/interpreter.rs`. It does
+the same for regol's `Error::Limit` names (`resource limit exceeded: …`): the
+work and size budgets of `regol::Limits` are in `REGOL_BUDGET_LIMITS`, while
+limits that signal a corrupt GOL or deep nesting, such as `R-tree depth`, stay
+runtime-error 400s.
 
 ## Workflows
 

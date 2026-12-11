@@ -233,12 +233,12 @@ pub fn run(
 }
 
 /// The regol-overpass messages that report a data-dependent budget, in lower
-/// case. regol's own `Error::Limit` reads `resource limit exceeded: …`. Limits
-/// on the shape of the query, such as nesting depth, and invalid data are not
-/// budgets and stay runtime errors.
+/// case: a smaller bounding box may avoid them. Limits on the shape of the
+/// query, such as nesting depth, and invalid data are not budgets and stay
+/// runtime errors.
 const BUDGET_MESSAGES: &[&str] = &[
-    "resource limit exceeded:",
     "intermediate feature limit reached",
+    "too many search windows",
     "reference vertex limit",
     "exceed the query memory budget",
     "exceeds the deduplication memory budget",
@@ -248,12 +248,35 @@ const BUDGET_MESSAGES: &[&str] = &[
     "exceeds the named-area lookup limit",
 ];
 
-/// regol-overpass reports its budgets as messages.
+/// The names of regol's `Error::Limit` that are work and size budgets of
+/// `regol::Limits`, which grow with the query's reach. Its other limits, such
+/// as `R-tree depth`, `GOL tile blob size` or `GOL tile address space`, guard
+/// against a corrupt GOL or deep nesting and stay runtime errors.
+pub const REGOL_BUDGET_LIMITS: &[&str] = &[
+    "assembled geometry coordinates",
+    "connected feature coordinates",
+    "connected feature traversal",
+    "feature references",
+    "geometry traversal steps",
+    "relation members",
+    "spatial traversal steps",
+    "tag lookup",
+    "tags",
+    "tile directory traversal",
+    "way coordinates",
+    "way node IDs",
+];
+
+/// regol-overpass reports its budgets as messages; regol's `Error::Limit`
+/// reaches them as `resource limit exceeded: <name>`.
 pub fn is_budget_error(message: &str) -> bool {
     let message = message.to_lowercase();
     BUDGET_MESSAGES
         .iter()
         .any(|needle| message.contains(needle))
+        || REGOL_BUDGET_LIMITS.iter().any(|name| {
+            message.contains(&format!("resource limit exceeded: {}", name.to_lowercase()))
+        })
 }
 
 enum Failure {
@@ -273,7 +296,9 @@ fn classify(error: &io::Error) -> Failure {
         Failure::TimedOut
     } else if inner.is::<TooLarge>() {
         Failure::Budget(TooLarge.to_string())
-    } else if let Some(limit @ regol::Error::Limit(_)) = inner.downcast_ref::<regol::Error>() {
+    } else if let Some(limit @ regol::Error::Limit(_)) = inner.downcast_ref::<regol::Error>()
+        && is_budget_error(&limit.to_string())
+    {
         Failure::Budget(limit.to_string())
     } else {
         Failure::Other
@@ -622,6 +647,9 @@ mod tests {
             "This name exceeds the named-area lookup limit.",
             "$set1: resource limit exceeded: way coordinates",
             "resource limit exceeded: spatial traversal steps",
+            "$set1: resource limit exceeded: tile directory traversal",
+            "Area references cover too many search windows. Add a bounding box.",
+            "Around references cover too many search windows. Add a bounding box.",
         ] {
             assert!(is_budget_error(message), "not a budget: {message}");
         }
@@ -641,6 +669,14 @@ mod tests {
             "Per-feature condition nesting limit reached.",
             "Per-feature condition limit reached.",
             "tile 1/2/3 is missing or not current",
+            "An around reference contains an antipodal segment. Add a bounding box.",
+            // regol limits that signal a corrupt GOL or deep nesting.
+            "$set1: resource limit exceeded: R-tree depth",
+            "resource limit exceeded: GOL tile blob size",
+            "resource limit exceeded: GOL tile address space",
+            "resource limit exceeded: geometry relation depth",
+            "resource limit exceeded: connected relation depth",
+            "resource limit exceeded: text tag index bytes",
         ] {
             assert!(!is_budget_error(message), "a budget: {message}");
         }
