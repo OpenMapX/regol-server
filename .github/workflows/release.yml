@@ -20,11 +20,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
+      actions: read
       contents: write
       packages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Check that the tag matches Cargo.toml
@@ -39,7 +41,52 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+      # Release only what main has built and tested: the tagged commit must be
+      # on main and have a successful CI run of its own.
+      - name: Check that the tagged commit is on main with a green CI run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "$GITHUB_SHA is not on main" >&2
+            exit 1
+          fi
+          runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch main \
+            --commit "$GITHUB_SHA" --status success --json databaseId --jq length)
+          if [ "$runs" -eq 0 ]; then
+            echo "$GITHUB_SHA has no successful CI run on main" >&2
+            exit 1
+          fi
+
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # Build and scan locally first, so that nothing reaches the registry
+      # before the scan has passed.
+      - name: Build the candidate locally
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          pull: true
+          load: true
+          tags: regol-server:candidate
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+          cache-from: type=gha,scope=release
+          cache-to: type=gha,scope=release,mode=max
+
+      - name: Gate the candidate on fixable HIGH and CRITICAL findings
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.76.1
+          image-ref: regol-server:candidate
+          format: table
+          scanners: vuln
+          vuln-type: os,library
+          severity: CRITICAL,HIGH
+          ignore-unfixed: "true"
+          exit-code: "1"
 
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -48,35 +95,35 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
 
-      # Push by digest only. No tag is visible until the scan below has passed.
-      - name: Build the candidate by digest
+      # The same build again, every layer from the cache of the scanned one,
+      # now pushed by digest with its SBOM and provenance.
+      - name: Push the scanned image by digest
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: linux/amd64
-          pull: true
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ steps.version.outputs.version }}
+          cache-from: type=gha,scope=release
           provenance: mode=max
           sbom: true
 
-      - name: Gate the candidate on fixable HIGH and CRITICAL findings
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+      - name: Check that the pushed layers are the scanned ones
         env:
-          TRIVY_USERNAME: ${{ github.actor }}
-          TRIVY_PASSWORD: ${{ github.token }}
-        with:
-          version: v0.76.1
-          image-ref: ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
-          format: table
-          scanners: vuln
-          vuln-type: os,library
-          severity: CRITICAL,HIGH
-          ignore-unfixed: "true"
-          exit-code: "1"
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          docker pull --quiet "$IMAGE@$DIGEST"
+          scanned=$(docker image inspect regol-server:candidate --format '{{json .RootFS.Layers}}')
+          pushed=$(docker image inspect "$IMAGE@$DIGEST" --format '{{json .RootFS.Layers}}')
+          if [ "$scanned" != "$pushed" ]; then
+            echo "The pushed image differs from the scanned one; it stays untagged." >&2
+            echo "scanned: $scanned" >&2
+            echo "pushed:  $pushed" >&2
+            exit 1
+          fi
 
       - name: Tag the scanned digest
         env:
