@@ -7,8 +7,8 @@ a new one without downtime when the PBF changes.
 
 This repository pins the OpenMapX regol fork (`openmapx-integration` branch)
 while its output modifiers, ID filter and intersected way membership changes
-await upstream review. Upstream discussion: pending (the owner controls
-publication).
+await upstream review. Upstream discussion:
+<https://github.com/regol-gis/regol/issues/25>.
 
 ## Commands
 
@@ -17,7 +17,7 @@ publication).
 | `regol-server serve` (the default) | Serve the Overpass API on `REGOL_LISTEN` |
 | `regol-server build <pbf> <out> [--memory-limit-mib N]` | Build a GOL; the server runs this as a child process |
 | `regol-server healthcheck` | Exit 0 when `/healthz` answers 200 (for the distroless image) |
-| `regol-server corpus <file>` | Run every `ql` of a JSON array of `{id, ql}` against the fixture GOL; exit nonzero naming each entry that answered 400 or a remark |
+| `regol-server corpus <file> [--expectations <file>]` | Run every `ql` of a JSON array of `{id, ql}` against the fixture GOL; exit nonzero naming each entry that answered 400, a remark, or fewer elements than its `minElements` |
 
 ## HTTP
 
@@ -28,13 +28,41 @@ publication).
 - `GET /healthz`: 200 when a GOL is in service, otherwise 503.
 - Every response carries `X-OSM-Query-Engine: regol-server`.
 
-Errors use Overpass's wording: a compile error is HTTP 400 with an HTML page; a
-timeout and a regol budget limit are HTTP 200 with no elements and the remarks
-`runtime error: Query timed out in "query" at line 1 after N seconds.` and
-`runtime error: Query run out of memory using about 0 MB of RAM. (regol: …)`.
-When all query slots are busy, a request waits up to `REGOL_QUEUE_WAIT_SECONDS`
-(never beyond its own timeout) before 429. Without a GOL, queries get 503 with
-`Retry-After: 30`. Responses are capped at 64 MiB.
+Errors use Overpass's wording:
+
+- A compile error is HTTP 400 with an HTML page, `line N: static error: …`.
+- A timeout and a regol budget limit are HTTP 200 with no elements and the
+  remarks `runtime error: Query timed out in "query" at line 1 after N seconds.`
+  and `runtime error: Query run out of memory using about 0 MB of RAM. (regol: …)`.
+  No other remark is emitted.
+- Every other runtime error is HTTP 400 with `line 1: runtime error: …`. That
+  includes internal failures, such as a way whose node IDs and geometry would
+  not align, a GOL read error while writing the answer, or a panic; these are
+  also logged at error level. A 400 lets OpenMapX move on to a local Overpass,
+  where a 500 would end its chain.
+- A query's `[timeout:…]` (Overpass's default 180 s, capped by
+  `REGOL_MAX_TIMEOUT_SECONDS`) runs from the request's arrival, so the queue wait
+  counts against it. A query whose time ran out while it waited gets the
+  timeout remark.
+- When all query slots are busy, a request waits up to
+  `REGOL_QUEUE_WAIT_SECONDS`, never beyond its own timeout, and then gets 429.
+  At most four requests per slot wait; any more get 429 at once.
+- A client that disconnects cancels its query, which gives its slot back at
+  its next check.
+- Without a GOL, queries get 503 with `Retry-After: 30`.
+- Request bodies are limited to 1 MiB (413 beyond). A POST body is a form
+  `data=` field or, like Overpass, the raw QL.
+
+Responses are written into memory and sent whole, not streamed, and are capped
+at 64 MiB. A timeout or budget hit while the answer is being written thus still
+becomes a remark with no partial elements; a larger answer gets the budget
+remark `(regol: response exceeds 64 MiB)`.
+
+Output differs from Overpass in a few known ways: `out geom` gives ways and
+relations no `bounds`, and relation members outside the extract are missing.
+`timestamp_osm_base` is the PBF header's replication timestamp; a PBF without
+one, such as an `osmium extract`, gives the file's mtime instead, which the
+`regol: data` status line marks with `(the PBF's mtime)`.
 
 ## Configuration
 
@@ -43,7 +71,7 @@ When all query slots are busy, a request waits up to `REGOL_QUEUE_WAIT_SECONDS`
 | `REGOL_OSM_SOURCE` | `/osm/data.osm.pbf` |
 | `REGOL_DATA_DIR` | `/var/lib/regol` |
 | `REGOL_LISTEN` | `0.0.0.0:8080` |
-| `REGOL_MAX_TIMEOUT_SECONDS` | 180 |
+| `REGOL_MAX_TIMEOUT_SECONDS` | 180; at most 3600 |
 | `REGOL_MAX_CONCURRENT_QUERIES` | available CPU count |
 | `REGOL_QUEUE_WAIT_SECONDS` | 15 |
 | `REGOL_BUILD_MEMORY_MIB` | 60 % of the cgroup `memory.max`; 2048 MiB if unlimited |
@@ -54,14 +82,28 @@ size or mtime has changed and stayed the same for two polls, or when the build
 fingerprint (server version, regol version, build options) changes. A missing
 PBF, as during a relink, changes nothing. A build needs free space of 2.5 × the
 PBF; a failed build keeps the current GOL and retries after 5 minutes, doubling
-up to 6 hours. `state.json` in the data directory records the GOL in service.
+up to 6 hours. A panic during a poll counts as a failed build; should the
+lifecycle thread still end, the process exits so that the container restarts.
+The build runs as a child process with `oom_score_adj` 1000, so that the kernel
+kills the build, not the server, when memory runs out.
+
+`state.json` in the data directory records the GOL in service and, after a
+failed build, the backoff (failures, next retry, the failed source and server
+fingerprint), so that a restart waits out the backoff instead of rebuilding at
+once. A different source file or a new server version resets the backoff.
 
 ## Image
 
 `ghcr.io/openmapx/regol-server`, `linux/amd64`, distroless, user `nonroot`,
-port 8080. It contains `/regol-server`, the fixture GOL at
-`/usr/share/regol/fixture.gol` and the crate licences at
-`/usr/share/doc/regol-server/THIRD_PARTY_LICENSES.html`.
+port 8080. It contains:
+
+- `/regol-server`;
+- the fixture GOL at `/usr/share/regol/fixture.gol`, built from
+  `tests/fixtures/area.osm.pbf`. It is OpenStreetMap data, © OpenStreetMap
+  contributors, under the ODbL 1.0; its notice is at `/usr/share/regol/NOTICE`;
+- the corpus's minimum element counts at
+  `/usr/share/regol/corpus-expectations.json`, which `corpus` uses by default;
+- the crate licences at `/usr/share/doc/regol-server/THIRD_PARTY_LICENSES.html`.
 
 ```sh
 docker run --rm -v /path/to/extract-dir:/osm:ro -v regol-data:/var/lib/regol \
@@ -79,18 +121,50 @@ its NOTICE for the ODbL attribution). Tests build its GOL once in Cargo's
 target directory; no GOL is committed. Regenerate the serialisation goldens with
 `UPDATE_GOLDEN=1 cargo test --test serialize` and review the diff.
 
-`corpus/openmapx.json` is a copy of OpenMapX's `scripts/osm-query-corpus.json`.
-`tests/corpus.rs` runs every entry and expects all of them to pass.
+`corpus/openmapx.json` is a copy of OpenMapX's `scripts/osm-query-corpus.json`;
+its format stays OpenMapX's. `corpus/expectations.json` gives each entry a
+`minElements`, the element count measured on the fixture GOL, so that an empty
+answer fails. `winter-sports-areas` is 0: the fixture area has no
+`landuse=winter_sports` or `site=piste` features.
+`tests/corpus.rs` runs every entry with these minimums and expects all of them
+to pass.
+
+regol and regol-overpass come from one revision of the fork, set in
+`Cargo.toml`'s `[patch.crates-io]` and in `deny.toml`'s `allow-git`. cargo-deny
+matches `allow-git` by repository URL only and ignores `?rev=`, so
+`scripts/check-pins.py` (a CI job) asserts that `Cargo.lock` resolves both
+crates to that revision, and that `deny.toml`'s licence list matches
+`about.toml`'s.
+
+regol-overpass reports its budgets only as message text.
+`tests/budget_messages.rs` reads the pinned regol-overpass source and fails
+when a limit message appears, disappears or is classified wrongly; classify a
+new one in that test and in `BUDGET_MESSAGES` in `src/interpreter.rs`.
 
 ## Workflows
 
-- `ci.yml`: fmt, clippy, tests, cargo-deny, and an image build with a size check.
-- `release.yml` (tags `v*`): builds by digest with SBOM and provenance, gates on
-  fixable HIGH and CRITICAL Trivy findings, then tags
-  `ghcr.io/openmapx/regol-server:<version>` and writes the digest to the release.
+- `ci.yml`: the pin check, fmt, clippy, tests, cargo-deny, and an image build
+  with a size check.
+- `release.yml` (tags `v*`):
+  - refuses a tag that does not match `Cargo.toml`, or whose commit is not on
+    `main` with a successful `ci.yml` run of its own. Tag a commit that was the
+    head of a push to `main`, after its CI has passed;
+  - builds the image locally and gates it on fixable HIGH and CRITICAL Trivy
+    findings, so nothing reaches the registry before the scan passes;
+  - rebuilds it from the scanned build's cache, pushes it by digest with SBOM
+    and provenance, and checks that the pushed layers are the scanned ones;
+  - then tags `ghcr.io/openmapx/regol-server:<version>` and writes the digest
+    to the release.
+  - GHCR creates the package private. After the first release, a maintainer
+    must make it public by hand in the package settings.
 - `equivalence.yml` (weekly and on dispatch): runs the corpus on Overpass and
   regol-server, both loaded from the fixture extract, and compares the elements
   with `scripts/equivalence.py`. Every allowed difference is listed with its
   reason in `equivalence-allowlist.json`.
 - `corpus-weekly.yml` (weekly and on dispatch): runs the corpus from OpenMapX
   `main` and opens an issue when it fails.
+
+Renovate updates the Rust crates, the pinned actions and images, and, through
+regex managers, cargo-auditable and cargo-about in the `Dockerfile`, cargo-deny
+in `ci.yml` (held below 0.22, which needs Rust 1.95) and the Trivy version in
+`release.yml`.
