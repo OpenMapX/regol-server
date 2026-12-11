@@ -48,6 +48,11 @@ impl LibraryHandle {
     pub fn swap(&self, served: Served) -> Option<Arc<Served>> {
         self.0.swap(Some(Arc::new(served)))
     }
+
+    /// Take the GOL out of service.
+    pub fn clear(&self) {
+        self.0.store(None);
+    }
 }
 
 /// Map a GOL that this server wrote and never modifies.
@@ -317,8 +322,26 @@ impl<E: Env> Lifecycle<E> {
     }
 
     /// Serve the GOL that `state.json` records, if it opens, and remove files
-    /// left behind by an interrupted build.
+    /// left behind by an interrupted build. A panic, for example on a corrupt
+    /// recorded GOL, is logged and leaves no GOL in service, so that the next
+    /// poll builds one instead of the process restarting into the same panic.
     pub fn start(&mut self) {
+        if let Err(payload) = panic::catch_unwind(AssertUnwindSafe(|| self.start_inner())) {
+            tracing::error!(
+                "starting the GOL lifecycle panicked: {}; continuing without the recorded GOL",
+                panic_message(&*payload)
+            );
+            self.handle.clear();
+            self.state = None;
+            self.pending = None;
+            self.failures = 0;
+            self.retry_at = None;
+            self.failed = None;
+            self.progress.set(BuildState::Idle);
+        }
+    }
+
+    fn start_inner(&mut self) {
         if let Err(e) = fs::create_dir_all(&self.config.data_dir) {
             tracing::error!(dir = %self.config.data_dir.display(), "cannot create the data directory: {e}");
         }

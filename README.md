@@ -84,8 +84,10 @@ size or mtime has changed and stayed the same for two polls, or when the build
 fingerprint (server version, regol version, build options) changes. A missing
 PBF, as during a relink, changes nothing. A build needs free space of 2.5 × the
 PBF; a failed build keeps the current GOL and retries after 5 minutes, doubling
-up to 6 hours. A panic during a poll counts as a failed build; should the
-lifecycle thread still end, the process exits so that the container restarts.
+up to 6 hours. A panic during a poll counts as a failed build. A panic while
+starting, such as on a corrupt recorded GOL, is logged and leaves no GOL in
+service, so that the next poll builds one. Should the lifecycle thread still
+end, the process exits so that the container restarts.
 The build runs as a child process with `oom_score_adj` 1000, so that the kernel
 kills the build, not the server, when memory runs out.
 
