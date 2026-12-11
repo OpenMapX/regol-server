@@ -64,11 +64,16 @@ jobs:
             --volume "$PWD/work/regol-data:/var/lib/regol" \
             regol-server:equivalence
 
-      # Both engines must answer a query with JSON: an error page also answers 200.
+      # Both engines must answer a count query with its count: an error page
+      # also answers 200, and so does a remark, with empty elements.
       - name: Wait for both engines
         run: |
           query='data=%5Bout%3Ajson%5D%3Bnode(51.2%2C6.7%2C51.21%2C6.71)%3Bout%20count%3B'
-          ready() { curl --silent --fail "$1/api/interpreter?$query" | grep -q '"elements"'; }
+          ready() {
+            local body
+            body=$(curl --silent --fail "$1/api/interpreter?$query") || return 1
+            grep -q '"elements"' <<<"$body" && grep -q '"total"' <<<"$body"
+          }
           for _ in $(seq 1 180); do
             if ready http://127.0.0.1:8084 && ready http://127.0.0.1:12345; then
               exit 0
