@@ -120,6 +120,10 @@ pub struct Backoff {
     pub source: SourceId,
     /// The fingerprint of the server that failed. A different one resets the backoff.
     pub fingerprint: String,
+    /// The build memory of the failed build, in MiB. A different one, as after
+    /// an operator raised it following an OOM kill, resets the backoff.
+    #[serde(default)]
+    pub build_memory_mib: Option<u64>,
     pub message: String,
 }
 
@@ -348,6 +352,14 @@ impl<E: Env> Lifecycle<E> {
             tracing::info!("ignoring the recorded build backoff of a different server version");
             return;
         }
+        if backoff.build_memory_mib != Some(self.config.build_memory_mib) {
+            tracing::info!(
+                recorded = ?backoff.build_memory_mib,
+                now = self.config.build_memory_mib,
+                "ignoring the recorded build backoff: the build memory changed"
+            );
+            return;
+        }
         let retry_at = match builder::parse_rfc3339(&backoff.retry_at) {
             Ok(retry_at) => retry_at,
             Err(e) => {
@@ -476,6 +488,7 @@ impl<E: Env> Lifecycle<E> {
                     retry_at: builder::rfc3339(retry_at),
                     source,
                     fingerprint: builder::fingerprint(),
+                    build_memory_mib: Some(self.config.build_memory_mib),
                     message: message.clone(),
                 }),
             };

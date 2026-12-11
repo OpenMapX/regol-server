@@ -90,9 +90,12 @@ The build runs as a child process with `oom_score_adj` 1000, so that the kernel
 kills the build, not the server, when memory runs out.
 
 `state.json` in the data directory records the GOL in service and, after a
-failed build, the backoff (failures, next retry, the failed source and server
-fingerprint), so that a restart waits out the backoff instead of rebuilding at
-once. A different source file or a new server version resets the backoff.
+failed build, the backoff (failures, next retry, the failed source, server
+fingerprint and build memory), so that a restart waits out the backoff instead
+of rebuilding at once. A different source file, a new server version or a
+different build memory (`REGOL_BUILD_MEMORY_MIB`, or the container's memory
+limit it derives from) resets the backoff, so that raising the memory after an
+OOM kill and restarting rebuilds at once.
 
 ## Image
 
