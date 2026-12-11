@@ -415,7 +415,7 @@ impl Interpreter {
         }
         // At most `slots × WAITERS_PER_SLOT` requests compile or wait; the rest get 429 at once.
         let Ok(admitted) = Arc::clone(&self.waiting).try_acquire_owned() else {
-            return error_page(StatusCode::TOO_MANY_REQUESTS, BUSY);
+            return busy();
         };
         let request = match tokio::task::spawn_blocking(move || compile(&ql)).await {
             Ok(Ok(request)) => request,
@@ -426,16 +426,24 @@ impl Interpreter {
         // The query's time runs from the request's arrival, so that the queue
         // wait and the execution together stay within its timeout.
         let deadline = Deadline::new(arrived, timeout);
-        // Like Overpass's dispatcher, wait for a slot, but never beyond the query's timeout.
-        let wait = self
-            .limits
-            .queue_wait
-            .min(timeout)
-            .saturating_sub(arrived.elapsed());
-        let Ok(Ok(permit)) =
-            tokio::time::timeout(wait, Arc::clone(&self.slots).acquire_owned()).await
-        else {
-            return error_page(StatusCode::TOO_MANY_REQUESTS, BUSY);
+        let permit = match Arc::clone(&self.slots).try_acquire_owned() {
+            Ok(permit) => permit,
+            // Like Overpass's dispatcher, wait for a slot, but only while at
+            // least half the query's timeout would remain. A query that starts
+            // later would likely end in the timeout remark, which ends the
+            // client's chain; a 429 lets it move on.
+            Err(_) => {
+                let half = timeout / 2;
+                let wait = self
+                    .limits
+                    .queue_wait
+                    .min(half)
+                    .saturating_sub(arrived.elapsed());
+                match tokio::time::timeout(wait, Arc::clone(&self.slots).acquire_owned()).await {
+                    Ok(Ok(permit)) if arrived.elapsed() <= half => permit,
+                    _ => return busy(),
+                }
+            }
         };
         drop(admitted);
         // A swap may have happened while the request waited.
@@ -516,6 +524,10 @@ fn query_from_body(headers: &HeaderMap, body: &[u8]) -> Option<String> {
         .and_then(|fields| fields.into_iter().find(|(key, _)| key == "data"))
         .map(|(_, value)| value);
     data.or_else(|| String::from_utf8(body.to_vec()).ok())
+}
+
+fn busy() -> Response {
+    error_page(StatusCode::TOO_MANY_REQUESTS, BUSY)
 }
 
 fn not_ready() -> Response {

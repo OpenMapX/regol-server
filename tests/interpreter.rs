@@ -180,7 +180,7 @@ async fn queue_waits_before_429() {
 }
 
 #[tokio::test]
-async fn queue_wait_never_exceeds_query_timeout() {
+async fn queue_wait_never_exceeds_half_the_query_timeout() {
     let (router, interpreter) = ready(Limits {
         queue_wait: Duration::from_secs(30),
         slots: 1,
@@ -191,12 +191,12 @@ async fn queue_wait_never_exceeds_query_timeout() {
         .await
         .unwrap();
     let started = Instant::now();
-    let ql = "[out:json][timeout:1];node[amenity=fuel](51.16,6.60,51.24,6.80);out;";
+    let ql = "[out:json][timeout:2];node[amenity=fuel](51.16,6.60,51.24,6.80);out;";
     let (status, _, _) = send(&router, post_form(ql)).await;
     let waited = started.elapsed();
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     assert!(
-        waited >= Duration::from_millis(900) && waited < Duration::from_secs(5),
+        waited >= Duration::from_millis(900) && waited < Duration::from_millis(1800),
         "{waited:?}"
     );
 }
@@ -283,17 +283,37 @@ async fn queue_wait_counts_against_the_query_timeout() {
     let started = Instant::now();
     let ql = SLOW.replace("[out:json]", "[out:json][timeout:1]");
     let request = tokio::spawn(async move { send(&router, post_form(&ql)).await });
-    // The slot frees after 900 ms of the query's 1 s; only 100 ms remain to run.
+    // The slot frees after 900 ms of the query's 1 s, when only 100 ms would
+    // remain: a 429 that lets the client move on, not the timeout remark.
     tokio::time::sleep(Duration::from_millis(900)).await;
     drop(busy);
-    let (status, _, body) = request.await.unwrap();
+    let (status, _, _) = request.await.unwrap();
     let elapsed = started.elapsed();
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        json(&body)["remark"],
-        "runtime error: Query timed out in \"query\" at line 1 after 1 seconds."
-    );
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     assert!(elapsed < Duration::from_millis(1500), "{elapsed:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slot_freed_in_the_first_half_runs_the_query() {
+    let (router, interpreter) = ready(Limits {
+        slots: 1,
+        ..limits()
+    });
+    let busy = Arc::clone(interpreter.slots())
+        .acquire_owned()
+        .await
+        .unwrap();
+    let ql = QUERY.replace("[out:json]", "[out:json][timeout:4]");
+    let request = tokio::spawn(async move { send(&router, post_form(&ql)).await });
+    // The slot frees after 500 ms of the query's 4 s; more than half remains.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!request.is_finished(), "the request did not wait");
+    drop(busy);
+    let (status, _, body) = request.await.unwrap();
+    assert_eq!(status, StatusCode::OK);
+    let body = json(&body);
+    assert_eq!(body.get("remark"), None);
+    assert_eq!(body["elements"].as_array().unwrap().len(), 3);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

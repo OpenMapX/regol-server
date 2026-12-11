@@ -42,11 +42,13 @@ Errors use Overpass's wording:
   where a 500 would end its chain.
 - A query's `[timeout:…]` (Overpass's default 180 s, capped by
   `REGOL_MAX_TIMEOUT_SECONDS`) runs from the request's arrival, so the queue wait
-  counts against it. A query whose time ran out while it waited gets the
-  timeout remark.
-- When all query slots are busy, a request waits up to
-  `REGOL_QUEUE_WAIT_SECONDS`, never beyond its own timeout, and then gets 429.
-  At most four requests per slot wait; any more get 429 at once.
+  counts against it.
+- When all query slots are busy, a request waits for one up to
+  `REGOL_QUEUE_WAIT_SECONDS` and at most half its own timeout, and then gets
+  429. A request whose slot comes with less than half its timeout left also
+  gets 429 instead of running into the timeout remark: a remark would end
+  OpenMapX's engine chain, while a 429 lets it move on. At most four requests
+  per slot wait; any more get 429 at once.
 - A client that disconnects cancels its query, which gives its slot back at
   its next check.
 - Without a GOL, queries get 503 with `Retry-After: 30`.
