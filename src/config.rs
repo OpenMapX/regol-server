@@ -14,6 +14,9 @@ pub struct Config {
     pub build_memory_mib: u64,
     pub source_poll_seconds: u64,
 }
+/// The largest `REGOL_MAX_TIMEOUT_SECONDS`: an hour.
+pub const MAX_TIMEOUT_SECONDS: u64 = 3600;
+
 #[derive(Debug, thiserror::Error)]
 #[error("invalid configuration {0}")]
 pub struct ConfigError(pub String);
@@ -38,6 +41,12 @@ impl Config {
             }
             Ok(n)
         };
+        let max_timeout_seconds = number("REGOL_MAX_TIMEOUT_SECONDS", 180, false)?;
+        if max_timeout_seconds > MAX_TIMEOUT_SECONDS {
+            return Err(ConfigError(format!(
+                "REGOL_MAX_TIMEOUT_SECONDS: at most {MAX_TIMEOUT_SECONDS}"
+            )));
+        }
         let memory = std::fs::read_to_string(cgroup_path)
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
@@ -62,7 +71,7 @@ impl Config {
                 .unwrap_or_else(|| "0.0.0.0:8080".into())
                 .parse()
                 .map_err(|_| ConfigError("REGOL_LISTEN".into()))?,
-            max_timeout_seconds: number("REGOL_MAX_TIMEOUT_SECONDS", 180, false)?,
+            max_timeout_seconds,
             max_concurrent_queries: usize::try_from(concurrency)
                 .ok()
                 .filter(|n| *n <= tokio::sync::Semaphore::MAX_PERMITS)
@@ -115,6 +124,14 @@ mod tests {
                 .unwrap_err()
                 .to_string()
                 .contains("REGOL_MAX_TIMEOUT_SECONDS")
+        );
+        let too_long = config(&[("REGOL_MAX_TIMEOUT_SECONDS", "3601")], "max").unwrap_err();
+        assert!(too_long.to_string().contains("REGOL_MAX_TIMEOUT_SECONDS"));
+        assert_eq!(
+            config(&[("REGOL_MAX_TIMEOUT_SECONDS", "3600")], "max")
+                .unwrap()
+                .max_timeout_seconds,
+            3600
         );
         for key in [
             "REGOL_MAX_TIMEOUT_SECONDS",
