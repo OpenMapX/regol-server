@@ -1,0 +1,25 @@
+{
+  "elements": [
+    {
+      "id": 24262710,
+      "nodes": [
+        262687262,
+        262687263,
+        339491599,
+        262687264,
+        262687265,
+        339491613,
+        262687266,
+        262687267,
+        262687262
+      ],
+      "type": "way"
+    }
+  ],
+  "generator": "regol-server test",
+  "osm3s": {
+    "copyright": "The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.",
+    "timestamp_osm_base": "2026-12-11T00:00:00Z"
+  },
+  "version": 0.6
+}

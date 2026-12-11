@@ -101,6 +101,30 @@ fn area_way_alignment() {
 }
 
 #[test]
+fn way_skel_has_nodes_no_tags() {
+    let value = run("way_skel", "way[amenity=fuel]", "skel 1");
+    let way = &elements(&value)[0];
+    assert!(!way["nodes"].as_array().unwrap().is_empty());
+    assert!(way.get("tags").is_none() && way.get("geometry").is_none());
+}
+
+#[test]
+fn count_element() {
+    let value = run("count", "nwr[amenity=fuel]", "count");
+    let elements = elements(&value);
+    assert_eq!(elements.len(), 1);
+    let count = &elements[0];
+    assert_eq!((&count["type"], &count["id"]), (&"count".into(), &0.into()));
+    let tags = &count["tags"];
+    let number = |key: &str| tags[key].as_str().unwrap().parse::<u64>().unwrap();
+    assert!(number("nodes") > 0 && number("ways") > 0);
+    assert_eq!(
+        number("total"),
+        number("nodes") + number("ways") + number("relations")
+    );
+}
+
+#[test]
 fn relation_body_members() {
     let value = run(
         "relation_body",
