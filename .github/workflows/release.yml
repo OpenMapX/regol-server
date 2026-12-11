@@ -15,14 +15,15 @@ env:
   IMAGE: ghcr.io/openmapx/regol-server
 
 jobs:
-  image:
-    name: Build, scan and publish the image
+  check:
+    name: Check the tag and its CI run
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 10
     permissions:
       actions: read
-      contents: write
-      packages: write
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,7 +43,9 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       # Release only what main has built and tested: the tagged commit must be
-      # on main and have a successful CI run of its own.
+      # on main and have a successful CI run of its own from a push to main.
+      # `--event push` leaves out pull request runs from forks whose branch is
+      # also called main.
       - name: Check that the tagged commit is on main with a green CI run
         env:
           GH_TOKEN: ${{ github.token }}
@@ -52,11 +55,25 @@ jobs:
             exit 1
           fi
           runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch main \
-            --commit "$GITHUB_SHA" --status success --json databaseId --jq length)
+            --event push --commit "$GITHUB_SHA" --status success --json databaseId --jq length)
           if [ "$runs" -eq 0 ]; then
-            echo "$GITHUB_SHA has no successful CI run on main" >&2
+            echo "$GITHUB_SHA has no successful CI run from a push to main" >&2
             exit 1
           fi
+
+  scan:
+    name: Build and scan the candidate
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      layers: ${{ steps.layers.outputs.layers }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -72,7 +89,7 @@ jobs:
           tags: regol-server:candidate
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+            org.opencontainers.image.version=${{ needs.check.outputs.version }}
           cache-from: type=gha,scope=release
           cache-to: type=gha,scope=release,mode=max
 
@@ -88,6 +105,29 @@ jobs:
           severity: CRITICAL,HIGH
           ignore-unfixed: "true"
           exit-code: "1"
+
+      - name: Record the scanned layers
+        id: layers
+        run: |
+          echo "layers=$(docker image inspect regol-server:candidate --format '{{json .RootFS.Layers}}')" \
+            >> "$GITHUB_OUTPUT"
+
+  push:
+    name: Push and tag the scanned image
+    needs: [check, scan]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -107,21 +147,22 @@ jobs:
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+            org.opencontainers.image.version=${{ needs.check.outputs.version }}
           cache-from: type=gha,scope=release
           provenance: mode=max
           sbom: true
 
+      # On a mismatch the pushed digest stays untagged in GHCR; delete it there.
       - name: Check that the pushed layers are the scanned ones
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
+          SCANNED: ${{ needs.scan.outputs.layers }}
         run: |
           docker pull --quiet "$IMAGE@$DIGEST"
-          scanned=$(docker image inspect regol-server:candidate --format '{{json .RootFS.Layers}}')
           pushed=$(docker image inspect "$IMAGE@$DIGEST" --format '{{json .RootFS.Layers}}')
-          if [ "$scanned" != "$pushed" ]; then
+          if [ "$SCANNED" != "$pushed" ]; then
             echo "The pushed image differs from the scanned one; it stays untagged." >&2
-            echo "scanned: $scanned" >&2
+            echo "scanned: $SCANNED" >&2
             echo "pushed:  $pushed" >&2
             exit 1
           fi
@@ -129,21 +170,36 @@ jobs:
       - name: Tag the scanned digest
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
-          VERSION: ${{ steps.version.outputs.version }}
-        run: docker buildx imagetools create --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          docker buildx imagetools create --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
+          resolved=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{.Manifest.Digest}}')
+          if [ "$resolved" != "$DIGEST" ]; then
+            echo "$IMAGE:$VERSION resolves to $resolved, not the scanned $DIGEST" >&2
+            exit 1
+          fi
 
+  release:
+    name: Write the digest to the release notes
+    needs: [check, push]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
       - name: Write the digest to the release notes
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-          DIGEST: ${{ steps.build.outputs.digest }}
-          VERSION: ${{ steps.version.outputs.version }}
+          DIGEST: ${{ needs.push.outputs.digest }}
+          VERSION: ${{ needs.check.outputs.version }}
         run: |
           notes="Image: \`$IMAGE:$VERSION\`
 
           Digest: \`$DIGEST\`"
-          if gh release view "$TAG" > /dev/null 2>&1; then
-            gh release edit "$TAG" --notes "$notes"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes "$notes"
           else
-            gh release create "$TAG" --title "$TAG" --notes "$notes" --verify-tag
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" \
+              --notes "$notes" --verify-tag
           fi

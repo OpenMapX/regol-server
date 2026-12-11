@@ -160,16 +160,22 @@ runtime-error 400s.
 
 - `ci.yml`: the pin check, fmt, clippy, tests, cargo-deny, and an image build
   with a size check.
-- `release.yml` (tags `v*`):
-  - refuses a tag that does not match `Cargo.toml`, or whose commit is not on
-    `main` with a successful `ci.yml` run of its own. Tag a commit that was the
-    head of a push to `main`, after its CI has passed;
-  - builds the image locally and gates it on fixable HIGH and CRITICAL Trivy
-    findings, so nothing reaches the registry before the scan passes;
-  - rebuilds it from the scanned build's cache, pushes it by digest with SBOM
-    and provenance, and checks that the pushed layers are the scanned ones;
-  - then tags `ghcr.io/openmapx/regol-server:<version>` and writes the digest
-    to the release.
+- `release.yml` (tags `v*`), in four jobs, each with only the permissions it
+  needs:
+  - `check` (`contents: read`, `actions: read`) refuses a tag that does not
+    match `Cargo.toml`, or whose commit is not on `main` with a successful
+    `ci.yml` run from a push to `main`. Tag a commit that was the head of a push
+    to `main`, after its CI has passed;
+  - `scan` (`contents: read`) builds the image locally and gates it on fixable
+    HIGH and CRITICAL Trivy findings, so nothing reaches the registry before
+    the scan passes, and records the scanned layers;
+  - `push` (`packages: write`) rebuilds the image from the scanned build's
+    cache, pushes it by digest with SBOM and provenance, checks that the pushed
+    layers are the scanned ones, tags `ghcr.io/openmapx/regol-server:<version>`
+    and checks that the tag resolves to the pushed digest. When the layers
+    differ, the job fails and leaves the pushed image untagged in GHCR; delete
+    that untagged version in the package settings;
+  - `release` (`contents: write`) writes the digest to the release.
   - GHCR creates the package private. After the first release, a maintainer
     must make it public by hand in the package settings.
 - `equivalence.yml` (weekly and on dispatch): runs the corpus on Overpass and
