@@ -67,6 +67,10 @@ fn build(
     out: PathBuf,
     memory_limit_mib: Option<u64>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    // If memory runs out, the kernel should kill the build, not the server.
+    if let Err(e) = builder::prefer_oom_kill() {
+        tracing::warn!("cannot raise the build's OOM score: {e}");
+    }
     let options = builder::build_options(memory_limit_mib)?;
     let report =
         regol::build::build_pbf_with_options(pbf, out, options).map_err(|e| format!("{e:#}"))?;

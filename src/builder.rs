@@ -103,6 +103,20 @@ impl Env for SystemEnv {
     }
 }
 
+/// Make this process the OOM killer's first choice, so that a build that runs
+/// out of memory dies instead of the server. Raising the score needs no
+/// privilege. Off Linux there is nothing to do.
+pub fn prefer_oom_kill() -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::write("/proc/self/oom_score_adj", "1000")
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(())
+    }
+}
+
 /// UTC time as Overpass writes it, for example `2026-12-11T20:00:00Z`.
 pub fn rfc3339(time: SystemTime) -> String {
     OffsetDateTime::from(time)
@@ -258,6 +272,18 @@ mod tests {
                 None
             );
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn build_process_is_the_oom_killers_first_choice() {
+        prefer_oom_kill().unwrap();
+        assert_eq!(
+            std::fs::read_to_string("/proc/self/oom_score_adj")
+                .unwrap()
+                .trim(),
+            "1000"
+        );
     }
 
     #[test]
