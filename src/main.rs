@@ -2,9 +2,10 @@ use std::{path::PathBuf, sync::Arc};
 
 use clap::{Parser, Subcommand};
 use regol_server::{
+    builder::{self, SystemEnv},
     config::Config,
     interpreter::{Interpreter, Limits},
-    library::LibraryHandle,
+    library::{LibraryHandle, Lifecycle, Progress},
 };
 
 #[derive(Parser)]
@@ -55,13 +56,7 @@ fn build(
     out: PathBuf,
     memory_limit_mib: Option<u64>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let memory_limit_bytes = memory_limit_mib
-        .map(|mib| mib.checked_mul(1024 * 1024).ok_or("memory limit overflow"))
-        .transpose()?;
-    let options = regol::build::BuildOptions {
-        memory_limit_bytes,
-        ..Default::default()
-    };
+    let options = builder::build_options(memory_limit_mib)?;
     let report =
         regol::build::build_pbf_with_options(pbf, out, options).map_err(|e| format!("{e:#}"))?;
     tracing::info!(
@@ -75,6 +70,13 @@ fn build(
 #[tokio::main]
 async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error>> {
     let handle = Arc::new(LibraryHandle::default());
+    let progress = Arc::new(Progress::default());
+    Lifecycle::run(
+        config.clone(),
+        Arc::clone(&handle),
+        Arc::clone(&progress),
+        SystemEnv::current()?,
+    )?;
     let interpreter = Interpreter::new(handle, Limits::from_config(&config));
     let listener = tokio::net::TcpListener::bind(config.listen).await?;
     tracing::info!(listen = %config.listen, "serving");
