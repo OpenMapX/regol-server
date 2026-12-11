@@ -1,6 +1,7 @@
 mod common;
 
 use std::{
+    future::Future,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -236,7 +237,7 @@ async fn admission_refuses_beyond_four_waiters_per_slot() {
         .acquire_owned()
         .await
         .unwrap();
-    let waiting: Vec<_> = (0..interpreter::WAITERS_PER_SLOT)
+    let waiting: Vec<_> = (0..4)
         .map(|_| {
             let router = router.clone();
             tokio::spawn(async move { send(&router, post_form(QUERY)).await.0 })
@@ -332,14 +333,14 @@ async fn disconnect_frees_the_slot() {
         "the slow query took only {full:?}; pick a slower one"
     );
 
-    // The client goes away 100 ms into the query: hyper then drops the handler's future.
+    // The client goes away as soon as the query holds its slot: hyper then
+    // drops the handler's future.
     let started = Instant::now();
     let request = tokio::spawn(async move { send(&router, post_form(SLOW)).await });
     while slots.available_permits() == 1 {
         assert!(started.elapsed() < Duration::from_secs(5), "never started");
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        tokio::task::yield_now().await;
     }
-    tokio::time::sleep(Duration::from_millis(100)).await;
     request.abort();
     while slots.available_permits() == 0 {
         tokio::time::sleep(Duration::from_millis(5)).await;
@@ -349,6 +350,66 @@ async fn disconnect_frees_the_slot() {
         held < full / 2,
         "the slot stayed taken for {held:?} of the query's {full:?}"
     );
+}
+
+#[test]
+fn cancelled_deadline_is_cancelled() {
+    let served = common::served(common::fixture());
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    let deadline = interpreter::Deadline::new(Instant::now(), Duration::from_secs(60));
+    deadline.cancel();
+    let request = interpreter::compile(QUERY).unwrap();
+    assert!(matches!(
+        interpreter::run(&served, request, &deadline, &pool),
+        Outcome::Cancelled
+    ));
+}
+
+#[tokio::test]
+async fn dropping_the_execution_cancels_the_query() {
+    let served = Arc::new(common::served(common::fixture()));
+    // The pool's only thread is blocked, so the query cannot finish before the drop.
+    let pool = Arc::new(
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap(),
+    );
+    let (release, blocked) = std::sync::mpsc::channel::<()>();
+    pool.spawn(move || {
+        let _ = blocked.recv();
+    });
+    let slots = Arc::new(tokio::sync::Semaphore::new(1));
+    let permit = Arc::clone(&slots).acquire_owned().await.unwrap();
+    let deadline = interpreter::Deadline::new(Instant::now(), Duration::from_secs(60));
+    let request = interpreter::compile(SLOW).unwrap();
+    let mut execution = Box::pin(interpreter::execute(
+        served,
+        request,
+        deadline.clone(),
+        pool,
+        permit,
+    ));
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(execution.as_mut().poll(&mut context).is_pending());
+    assert!(!deadline.is_cancelled());
+
+    drop(execution);
+    assert!(deadline.is_cancelled());
+
+    // The query sees the flag at its first check and gives its slot back.
+    release.send(()).unwrap();
+    let started = Instant::now();
+    while slots.available_permits() == 0 {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the slot stayed taken"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
 }
 
 #[test]

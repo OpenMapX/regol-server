@@ -24,7 +24,7 @@ use regol_overpass::{
     Counts, ExecutedGroup, FeatureStatus, GroupData, OutputGroup, OutputSink, Request,
     compile_request, execute_stream_parallel,
 };
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::{
     config::Config,
@@ -461,17 +461,29 @@ impl Interpreter {
         let Some(served) = self.handle.current() else {
             return not_ready();
         };
-        let pool = Arc::clone(&self.pool);
-        let cancel = CancelOnDrop(deadline.clone());
-        let outcome = tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            run(&served, request, &deadline, &pool)
-        })
-        .await
-        .unwrap_or_else(|error| Outcome::Failed(format!("query panic: {error}")));
-        drop(cancel);
-        respond(outcome)
+        respond(execute(served, request, deadline, Arc::clone(&self.pool), permit).await)
     }
+}
+
+/// Run a compiled query on the blocking pool while it holds its slot `permit`.
+/// Dropping the future, as hyper does when the client disconnects, cancels the
+/// query, which then gives its slot back at its next check.
+pub async fn execute(
+    served: Arc<Served>,
+    request: Request,
+    deadline: Deadline,
+    pool: Arc<rayon::ThreadPool>,
+    permit: OwnedSemaphorePermit,
+) -> Outcome {
+    let cancel = CancelOnDrop(deadline.clone());
+    let outcome = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        run(&served, request, &deadline, &pool)
+    })
+    .await
+    .unwrap_or_else(|error| Outcome::Failed(format!("query panic: {error}")));
+    drop(cancel);
+    outcome
 }
 
 /// The HTTP answer for an outcome.
