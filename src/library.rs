@@ -142,7 +142,7 @@ impl Progress {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    fn set(&self, state: BuildState) {
+    pub fn set(&self, state: BuildState) {
         *self.0.lock().unwrap_or_else(|e| e.into_inner()) = state;
     }
 }

@@ -1,11 +1,17 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    io::IsTerminal,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use clap::{Parser, Subcommand};
 use regol_server::{
     builder::{self, SystemEnv},
     config::Config,
+    corpus::{self, Entry},
     interpreter::{Interpreter, Limits},
     library::{LibraryHandle, Lifecycle, Progress},
+    status,
 };
 
 #[derive(Parser)]
@@ -38,6 +44,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
+        .with_writer(std::io::stderr)
+        .with_ansi(std::io::stderr().is_terminal())
         .init();
     match Cli::parse().command.unwrap_or(Command::Serve) {
         Command::Build {
@@ -46,8 +54,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             memory_limit_mib,
         } => build(pbf, out, memory_limit_mib),
         Command::Serve => serve(Config::from_env()?),
-        Command::Healthcheck => Err("health endpoint not implemented yet".into()),
-        Command::Corpus { .. } => Err("corpus validation not implemented yet".into()),
+        Command::Healthcheck => match status::healthcheck(Config::from_env()?.listen)? {
+            true => Ok(()),
+            false => Err("regol-server is not ready".into()),
+        },
+        Command::Corpus { file } => corpus(&file),
     }
 }
 
@@ -67,6 +78,23 @@ fn build(
     Ok(())
 }
 
+fn corpus(file: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let entries: Vec<Entry> = serde_json::from_slice(&std::fs::read(file)?)?;
+    let gol = std::env::var_os(corpus::FIXTURE_GOL_ENV)
+        .map_or_else(|| PathBuf::from(corpus::FIXTURE_GOL), PathBuf::from);
+    let failures = corpus::check(&gol, &entries)?;
+    for (id, reason) in &failures {
+        println!("FAIL {id}: {reason}");
+    }
+    let passed = entries.len() - failures.len();
+    println!("{passed} of {} corpus entries passed", entries.len());
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("{} corpus entries failed", failures.len()).into())
+    }
+}
+
 #[tokio::main]
 async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error>> {
     let handle = Arc::new(LibraryHandle::default());
@@ -80,6 +108,20 @@ async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error>> {
     let interpreter = Interpreter::new(handle, Limits::from_config(&config));
     let listener = tokio::net::TcpListener::bind(config.listen).await?;
     tracing::info!(listen = %config.listen, "serving");
-    axum::serve(listener, regol_server::router(interpreter)).await?;
+    axum::serve(listener, regol_server::router(interpreter, progress))
+        .with_graceful_shutdown(shutdown())
+        .await?;
     Ok(())
+}
+
+/// SIGTERM or SIGINT. As PID 1 in a container, the process has no default handlers.
+async fn shutdown() {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut terminate = signal(SignalKind::terminate()).expect("install a SIGTERM handler");
+    let mut interrupt = signal(SignalKind::interrupt()).expect("install a SIGINT handler");
+    tokio::select! {
+        _ = terminate.recv() => {}
+        _ = interrupt.recv() => {}
+    }
+    tracing::info!("shutting down");
 }

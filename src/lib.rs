@@ -1,8 +1,12 @@
 pub mod builder;
 pub mod config;
+pub mod corpus;
 pub mod interpreter;
 pub mod library;
 pub mod overpass_json;
+pub mod status;
+
+use std::sync::Arc;
 
 use axum::{
     Router,
@@ -27,9 +31,15 @@ pub fn generator() -> String {
 }
 
 /// All routes, including the fallback, with the engine header.
-pub fn router(interpreter: interpreter::Interpreter) -> Router {
+pub fn router(interpreter: interpreter::Interpreter, progress: Arc<library::Progress>) -> Router {
+    let status = status::Status {
+        handle: Arc::clone(interpreter.handle()),
+        progress,
+        slots: Arc::clone(interpreter.slots()),
+    };
     interpreter
         .routes()
+        .merge(status.routes())
         .fallback(|| async { (StatusCode::NOT_FOUND, "Not found\n") })
         .layer(map_response(engine_header))
 }

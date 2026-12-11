@@ -349,14 +349,17 @@ async fn http_no_5xx_across_swap() {
     let env = MockEnv::new();
     let lifecycle = setup.serving(&env);
     let first = setup.served_gol().unwrap();
-    let router = regol_server::router(Interpreter::new(
-        Arc::clone(&setup.handle),
-        Limits {
-            max_timeout: Duration::from_secs(60),
-            queue_wait: Duration::from_secs(15),
-            slots: 2,
-        },
-    ));
+    let router = regol_server::router(
+        Interpreter::new(
+            Arc::clone(&setup.handle),
+            Limits {
+                max_timeout: Duration::from_secs(60),
+                queue_wait: Duration::from_secs(15),
+                slots: 2,
+            },
+        ),
+        Arc::clone(&setup.progress),
+    );
 
     let done = Arc::new(AtomicBool::new(false));
     let client = {

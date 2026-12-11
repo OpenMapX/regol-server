@@ -285,6 +285,10 @@ impl Interpreter {
         }
     }
 
+    pub fn handle(&self) -> &Arc<LibraryHandle> {
+        &self.handle
+    }
+
     /// The query slots; `available_permits` is the free count.
     pub fn slots(&self) -> &Arc<Semaphore> {
         &self.slots

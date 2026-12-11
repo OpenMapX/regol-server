@@ -29,7 +29,11 @@ fn app(limits: Limits, served: Option<Served>) -> (Router, Interpreter) {
         handle.swap(served);
     }
     let interpreter = Interpreter::new(handle, limits);
-    (regol_server::router(interpreter.clone()), interpreter)
+    let progress = Arc::new(regol_server::library::Progress::default());
+    (
+        regol_server::router(interpreter.clone(), progress),
+        interpreter,
+    )
 }
 
 fn ready(limits: Limits) -> (Router, Interpreter) {
