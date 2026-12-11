@@ -1,0 +1,427 @@
+//! `/api/interpreter`: request parsing, slots and queue, execution and the
+//! Overpass wording of errors.
+
+use std::{
+    io::{self, Write},
+    ops::ControlFlow,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use axum::{
+    Router,
+    body::Bytes,
+    extract::{DefaultBodyLimit, Query, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use regol::{Feature, Geometry, source::Source};
+use regol_overpass::{
+    Counts, ExecutedGroup, FeatureStatus, GroupData, OutputGroup, OutputSink, Request,
+    compile_request, execute_stream_parallel,
+};
+use tokio::sync::Semaphore;
+
+use crate::{
+    config::Config,
+    library::{LibraryHandle, Served},
+    overpass_json::{self, COPYRIGHT, ResponseMeta},
+};
+
+/// Overpass's default `[timeout:…]`.
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(180);
+/// The largest response body, matching the OpenMapX client's cap.
+pub const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+/// The largest request body.
+const MAX_REQUEST_BYTES: usize = 8 * 1024 * 1024;
+/// `Retry-After` while no GOL is in service.
+pub const NOT_READY_RETRY_AFTER_SECONDS: u64 = 30;
+
+#[derive(Clone, Debug)]
+pub struct Limits {
+    /// The cap on a query's `[timeout:…]`.
+    pub max_timeout: Duration,
+    /// How long a request waits for a slot before 429.
+    pub queue_wait: Duration,
+    /// Queries that execute at the same time.
+    pub slots: usize,
+}
+
+impl Limits {
+    pub fn from_config(config: &Config) -> Self {
+        Self {
+            max_timeout: Duration::from_secs(config.max_timeout_seconds),
+            queue_wait: Duration::from_secs(config.queue_wait_seconds),
+            slots: config.max_concurrent_queries,
+        }
+    }
+
+    /// The query's `[timeout:…]`, or Overpass's default, capped by the server.
+    pub fn timeout_for(&self, requested: Option<u64>) -> Duration {
+        requested
+            .map(Duration::from_secs)
+            .unwrap_or(DEFAULT_TIMEOUT)
+            .min(self.max_timeout)
+    }
+}
+
+/// The result of one query.
+pub enum Outcome {
+    /// HTTP 200 with elements.
+    Elements(Vec<u8>),
+    /// HTTP 200 with no elements and an Overpass runtime remark.
+    Remark { body: Vec<u8>, remark: String },
+    /// HTTP 400 with an Overpass-style error page, for example `line 1: static error: …`.
+    Refused(String),
+    /// HTTP 500.
+    Failed(String),
+}
+
+/// Compile QL, turning regol's `Line N: …` into Overpass's `line N: static error: …`.
+pub fn compile(ql: &str) -> Result<Request, String> {
+    compile_request(ql, None).map_err(|message| {
+        let (line, text) = message
+            .strip_prefix("Line ")
+            .and_then(|rest| rest.split_once(": "))
+            .filter(|(line, _)| line.parse::<u32>().is_ok())
+            .unwrap_or(("1", message.as_str()));
+        format!("line {line}: static error: {text}")
+    })
+}
+
+pub fn timeout_remark(timeout: Duration) -> String {
+    format!(
+        "runtime error: Query timed out in \"query\" at line 1 after {} seconds.",
+        timeout.as_secs()
+    )
+}
+
+pub fn budget_remark(detail: &str) -> String {
+    format!("runtime error: Query run out of memory using about 0 MB of RAM. (regol: {detail})")
+}
+
+/// Execute a compiled query and serialise the answer, all within `timeout`.
+pub fn run(
+    served: &Served,
+    request: Request,
+    timeout: Duration,
+    pool: &rayon::ThreadPool,
+) -> Outcome {
+    let deadline = Instant::now() + timeout;
+    let expired = AtomicBool::new(false);
+    let check = || {
+        if Instant::now() >= deadline {
+            expired.store(true, Ordering::Relaxed);
+            Err("regol-server: deadline reached".to_owned())
+        } else {
+            Ok(())
+        }
+    };
+    let meta = ResponseMeta::new(served.timestamp_osm_base.clone());
+    let remark = |remark: String| {
+        let mut body = Vec::new();
+        overpass_json::write_remark(&mut body, &meta, &remark).expect("write to memory");
+        Outcome::Remark { body, remark }
+    };
+
+    let mut groups = Groups(Vec::new());
+    if let Err(message) =
+        execute_stream_parallel(&served.library, request, &mut groups, &check, pool, &|_| {})
+    {
+        return if expired.load(Ordering::Relaxed) {
+            remark(timeout_remark(timeout))
+        } else if is_budget_error(&message) {
+            remark(budget_remark(&message))
+        } else {
+            Outcome::Refused(format!("line 1: runtime error: {message}"))
+        };
+    }
+
+    let mut out = Capped {
+        body: Vec::new(),
+        deadline,
+        writes: 0,
+    };
+    match overpass_json::write_response(&mut out, &meta, groups.0) {
+        Ok(()) => Outcome::Elements(out.body),
+        Err(error) => match classify(&error) {
+            Failure::TimedOut => remark(timeout_remark(timeout)),
+            Failure::Budget(detail) => remark(budget_remark(&detail)),
+            Failure::Other => Outcome::Failed(error.to_string()),
+        },
+    }
+}
+
+/// regol-overpass reports its budgets as messages.
+fn is_budget_error(message: &str) -> bool {
+    ["limit reached", "budget", "resource limit exceeded"]
+        .iter()
+        .any(|needle| message.contains(needle))
+        || (message.contains("exceeds") && message.contains("limit"))
+}
+
+enum Failure {
+    TimedOut,
+    Budget(String),
+    Other,
+}
+
+fn classify(error: &io::Error) -> Failure {
+    let Some(inner) = error.get_ref() else {
+        return Failure::Other;
+    };
+    if inner.is::<TimedOut>() {
+        Failure::TimedOut
+    } else if inner.is::<TooLarge>() {
+        Failure::Budget(TooLarge.to_string())
+    } else if let Some(limit @ regol::Error::Limit(_)) = inner.downcast_ref::<regol::Error>() {
+        Failure::Budget(limit.to_string())
+    } else {
+        Failure::Other
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("deadline reached while writing the response")]
+struct TimedOut;
+
+#[derive(Debug, thiserror::Error)]
+#[error("response exceeds {} MiB", MAX_RESPONSE_BYTES / 1024 / 1024)]
+struct TooLarge;
+
+/// An in-memory response that enforces the size cap and the deadline, so that
+/// a failure can still become a remark with no partial elements.
+struct Capped {
+    body: Vec<u8>,
+    deadline: Instant,
+    writes: u32,
+}
+
+impl Write for Capped {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.writes = self.writes.wrapping_add(1);
+        if self.writes.is_multiple_of(1024) && Instant::now() >= self.deadline {
+            return Err(io::Error::other(TimedOut));
+        }
+        if self.body.len() + data.len() > MAX_RESPONSE_BYTES {
+            return Err(io::Error::other(TooLarge));
+        }
+        self.body.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Collects output groups, like regol-overpass's `execute_groups`, from the parallel executor.
+struct Groups<'a, S: Source>(Vec<ExecutedGroup<'a, S>>);
+
+impl<'a, S: Source> OutputSink<'a, S> for Groups<'a, S> {
+    type Prepared = ();
+    type Preparation = ();
+
+    fn group(
+        &mut self,
+        group: OutputGroup<'_>,
+        counts: Option<Counts>,
+    ) -> Result<ControlFlow<()>, String> {
+        self.0.push(ExecutedGroup {
+            name: group.name.into(),
+            mode: group.mode,
+            explicit_mode: group.explicit_mode,
+            limit: group.limit,
+            detail: group.detail,
+            order: group.order,
+            data: counts.map_or_else(|| GroupData::Features(Vec::new()), GroupData::Count),
+        });
+        Ok(ControlFlow::Continue(()))
+    }
+
+    fn feature(
+        &mut self,
+        group: OutputGroup<'_>,
+        feature: Feature<'a, S>,
+        _: Option<Geometry>,
+        _: Option<()>,
+    ) -> Result<FeatureStatus, String> {
+        match self.0.get_mut(group.index).map(|group| &mut group.data) {
+            Some(GroupData::Features(features)) => {
+                features.push(feature);
+                Ok(FeatureStatus::Accepted)
+            }
+            _ => Err(format!("output group {} was not introduced", group.index)),
+        }
+    }
+}
+
+/// The shared state of the interpreter routes.
+#[derive(Clone)]
+pub struct Interpreter {
+    handle: Arc<LibraryHandle>,
+    limits: Limits,
+    slots: Arc<Semaphore>,
+    pool: Arc<rayon::ThreadPool>,
+}
+
+impl Interpreter {
+    pub fn new(handle: Arc<LibraryHandle>, limits: Limits) -> Self {
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .thread_name(|i| format!("regol-query-{i}"))
+            .build()
+            .expect("start the query thread pool");
+        Self {
+            slots: Arc::new(Semaphore::new(limits.slots)),
+            handle,
+            limits,
+            pool: Arc::new(pool),
+        }
+    }
+
+    /// The query slots; `available_permits` is the free count.
+    pub fn slots(&self) -> &Arc<Semaphore> {
+        &self.slots
+    }
+
+    pub fn routes(self) -> Router {
+        Router::new()
+            .route("/api/interpreter", get(get_query).post(post_query))
+            .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
+            .with_state(self)
+    }
+
+    async fn answer(&self, ql: String) -> Response {
+        let Some(served) = self.handle.current() else {
+            return not_ready();
+        };
+        let request = match compile(&ql) {
+            Ok(request) => request,
+            Err(message) => return error_page(StatusCode::BAD_REQUEST, &message),
+        };
+        let timeout = self.limits.timeout_for(request.timeout());
+        // Like Overpass's dispatcher, wait for a slot, but never beyond the query's timeout.
+        let wait = self.limits.queue_wait.min(timeout);
+        let Ok(Ok(permit)) =
+            tokio::time::timeout(wait, Arc::clone(&self.slots).acquire_owned()).await
+        else {
+            return error_page(
+                StatusCode::TOO_MANY_REQUESTS,
+                "runtime error: All query slots are busy. Please retry later.",
+            );
+        };
+        // A swap may have happened while the request waited.
+        let served = self.handle.current().unwrap_or(served);
+        let pool = Arc::clone(&self.pool);
+        let outcome = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            run(&served, request, timeout, &pool)
+        })
+        .await
+        .unwrap_or_else(|error| Outcome::Failed(error.to_string()));
+        match outcome {
+            Outcome::Elements(body) | Outcome::Remark { body, .. } => {
+                ([(header::CONTENT_TYPE, "application/json")], body).into_response()
+            }
+            Outcome::Refused(message) => error_page(StatusCode::BAD_REQUEST, &message),
+            Outcome::Failed(message) => {
+                tracing::error!(%message, "query failed");
+                error_page(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &format!("runtime error: {message}"),
+                )
+            }
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct DataParam {
+    #[serde(default)]
+    data: String,
+}
+
+async fn get_query(
+    State(interpreter): State<Interpreter>,
+    Query(param): Query<DataParam>,
+) -> Response {
+    interpreter.answer(param.data).await
+}
+
+/// A form `data=` field, or the QL as the raw body.
+async fn post_query(
+    State(interpreter): State<Interpreter>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let form = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("application/x-www-form-urlencoded"))
+        || body.starts_with(b"data=");
+    let ql = if form {
+        serde_urlencoded::from_bytes::<Vec<(String, String)>>(&body)
+            .ok()
+            .and_then(|fields| fields.into_iter().find(|(key, _)| key == "data"))
+            .map(|(_, value)| value)
+    } else {
+        String::from_utf8(body.to_vec()).ok()
+    };
+    match ql {
+        Some(ql) => interpreter.answer(ql).await,
+        None => error_page(
+            StatusCode::BAD_REQUEST,
+            "line 1: static error: The request carries no readable query in data.",
+        ),
+    }
+}
+
+fn not_ready() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        [(
+            header::RETRY_AFTER,
+            HeaderValue::from(NOT_READY_RETRY_AFTER_SECONDS),
+        )],
+        "regol-server has no GOL in service yet. See /api/status.\n",
+    )
+        .into_response()
+}
+
+/// Overpass's HTML error page.
+pub fn error_page(status: StatusCode, message: &str) -> Response {
+    let body = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\" \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd\">\n\
+<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"en\" lang=\"en\">\n\
+<head>\n  <meta http-equiv=\"content-type\" content=\"text/html; charset=utf-8\" lang=\"en\"/>\n  <title>OSM3S Response</title>\n</head>\n\
+<body>\n\n<p>{COPYRIGHT}</p>\n<p><strong style=\"color:#FF0000\">Error</strong>: {} </p>\n\n</body>\n</html>\n",
+        escape(message)
+    );
+    (
+        status,
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        body,
+    )
+        .into_response()
+}
+
+fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
