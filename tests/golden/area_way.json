@@ -1,0 +1,111 @@
+{
+  "elements": [
+    {
+      "geometry": [
+        {
+          "lat": 51.2145416,
+          "lon": 6.7706032
+        },
+        {
+          "lat": 51.2145549,
+          "lon": 6.770552
+        },
+        {
+          "lat": 51.2145671,
+          "lon": 6.7705602
+        },
+        {
+          "lat": 51.2145897,
+          "lon": 6.7704811
+        },
+        {
+          "lat": 51.2144865,
+          "lon": 6.770252
+        },
+        {
+          "lat": 51.2143855,
+          "lon": 6.7700115
+        },
+        {
+          "lat": 51.2143725,
+          "lon": 6.7699807
+        },
+        {
+          "lat": 51.2143519,
+          "lon": 6.7700055
+        },
+        {
+          "lat": 51.2142795,
+          "lon": 6.7698538
+        },
+        {
+          "lat": 51.2142402,
+          "lon": 6.769921
+        },
+        {
+          "lat": 51.2142618,
+          "lon": 6.7700323
+        },
+        {
+          "lat": 51.214223,
+          "lon": 6.7701438
+        },
+        {
+          "lat": 51.2142793,
+          "lon": 6.7703331
+        },
+        {
+          "lat": 51.2142624,
+          "lon": 6.770423
+        },
+        {
+          "lat": 51.2143856,
+          "lon": 6.7705028
+        },
+        {
+          "lat": 51.2145416,
+          "lon": 6.7706032
+        }
+      ],
+      "id": 25650818,
+      "nodes": [
+        279622589,
+        8839776773,
+        8839776772,
+        8839776774,
+        8839776763,
+        13950744509,
+        8839776761,
+        8839776762,
+        279622590,
+        8839776771,
+        8839776770,
+        279622591,
+        8839776776,
+        8839776769,
+        8839776765,
+        279622589
+      ],
+      "tags": {
+        "access": "yes",
+        "area": "yes",
+        "highway": "pedestrian",
+        "layer": "-1",
+        "leisure": "playground",
+        "lit": "no",
+        "name": "Leo-Statz-Platz",
+        "name:etymology:wikidata": "Q1312770",
+        "name:etymology:wikipedia": "de:Leo Statz",
+        "surface": "grass",
+        "wheelchair": "yes"
+      },
+      "type": "way"
+    }
+  ],
+  "generator": "regol-server test",
+  "osm3s": {
+    "copyright": "The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.",
+    "timestamp_osm_base": "2026-12-11T00:00:00Z"
+  },
+  "version": 0.6
+}

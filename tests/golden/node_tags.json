@@ -1,0 +1,32 @@
+{
+  "elements": [
+    {
+      "id": 274813698,
+      "tags": {
+        "addr:city": "Düsseldorf",
+        "addr:country": "DE",
+        "addr:housenumber": "115",
+        "addr:postcode": "40221",
+        "addr:street": "Südring",
+        "amenity": "fuel",
+        "brand": "Aral",
+        "brand:wikidata": "Q565734",
+        "brand:wikipedia": "en:Aral AG",
+        "fuel:diesel": "yes",
+        "fuel:octane_95": "yes",
+        "fuel:octane_98": "yes",
+        "name": "Aral",
+        "operator": "Aral",
+        "payment:routex": "yes",
+        "wheelchair": "yes"
+      },
+      "type": "node"
+    }
+  ],
+  "generator": "regol-server test",
+  "osm3s": {
+    "copyright": "The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.",
+    "timestamp_osm_base": "2026-12-11T00:00:00Z"
+  },
+  "version": 0.6
+}

@@ -1,0 +1,24 @@
+{
+  "elements": [
+    {
+      "id": 21510,
+      "tags": {
+        "name": "Bundesstraße 7",
+        "network": "DE:national",
+        "operator": "Bundesrepublik Deutschland",
+        "ref": "B 7",
+        "route": "road",
+        "type": "route",
+        "wikidata": "Q34456",
+        "wikipedia": "de:Bundesstraße 7"
+      },
+      "type": "relation"
+    }
+  ],
+  "generator": "regol-server test",
+  "osm3s": {
+    "copyright": "The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.",
+    "timestamp_osm_base": "2026-12-11T00:00:00Z"
+  },
+  "version": 0.6
+}

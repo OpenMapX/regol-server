@@ -1,0 +1,92 @@
+{
+  "elements": [
+    {
+      "geometry": [
+        {
+          "lat": 51.2009083,
+          "lon": 6.7747875
+        },
+        {
+          "lat": 51.2006999,
+          "lon": 6.7748203
+        },
+        {
+          "lat": 51.2006789,
+          "lon": 6.7749237
+        },
+        {
+          "lat": 51.2006562,
+          "lon": 6.7750357
+        },
+        {
+          "lat": 51.2008235,
+          "lon": 6.7752501
+        },
+        {
+          "lat": 51.2008962,
+          "lon": 6.7752386
+        },
+        {
+          "lat": 51.2009631,
+          "lon": 6.775228
+        },
+        {
+          "lat": 51.2010164,
+          "lon": 6.7749317
+        },
+        {
+          "lat": 51.2009083,
+          "lon": 6.7747875
+        }
+      ],
+      "id": 24262710,
+      "nodes": [
+        262687262,
+        262687263,
+        339491599,
+        262687264,
+        262687265,
+        339491613,
+        262687266,
+        262687267,
+        262687262
+      ],
+      "tags": {
+        "addr:city": "Düsseldorf",
+        "addr:country": "DE",
+        "addr:housenumber": "9",
+        "addr:postcode": "40223",
+        "addr:street": "Südring",
+        "amenity": "fuel",
+        "brand": "Shell",
+        "brand:wikidata": "Q110716465",
+        "brand:wikipedia": "en:Shell plc",
+        "email": "info@hackmann-gmbh.de",
+        "fax": "+49 211 333010",
+        "fuel:adblue": "yes",
+        "fuel:diesel": "yes",
+        "fuel:e10": "yes",
+        "fuel:lpg": "yes",
+        "fuel:octane_95": "yes",
+        "name": "Shell Bilk",
+        "opening_hours": "24/7",
+        "operator": "Klaus Hackmann GmbH",
+        "payment:cash": "yes",
+        "payment:credit_cards": "yes",
+        "payment:dkv": "yes",
+        "payment:maestro": "yes",
+        "phone": "+49 211 330506",
+        "source:outline": "DOP40 NRW",
+        "website": "http://www.hackmann-gmbh.de",
+        "wheelchair": "yes"
+      },
+      "type": "way"
+    }
+  ],
+  "generator": "regol-server test",
+  "osm3s": {
+    "copyright": "The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.",
+    "timestamp_osm_base": "2026-12-11T00:00:00Z"
+  },
+  "version": 0.6
+}

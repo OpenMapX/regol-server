@@ -1,0 +1,47 @@
+{
+  "elements": [
+    {
+      "center": {
+        "lat": 51.2008363,
+        "lon": 6.7750188
+      },
+      "id": 24262710,
+      "tags": {
+        "addr:city": "Düsseldorf",
+        "addr:country": "DE",
+        "addr:housenumber": "9",
+        "addr:postcode": "40223",
+        "addr:street": "Südring",
+        "amenity": "fuel",
+        "brand": "Shell",
+        "brand:wikidata": "Q110716465",
+        "brand:wikipedia": "en:Shell plc",
+        "email": "info@hackmann-gmbh.de",
+        "fax": "+49 211 333010",
+        "fuel:adblue": "yes",
+        "fuel:diesel": "yes",
+        "fuel:e10": "yes",
+        "fuel:lpg": "yes",
+        "fuel:octane_95": "yes",
+        "name": "Shell Bilk",
+        "opening_hours": "24/7",
+        "operator": "Klaus Hackmann GmbH",
+        "payment:cash": "yes",
+        "payment:credit_cards": "yes",
+        "payment:dkv": "yes",
+        "payment:maestro": "yes",
+        "phone": "+49 211 330506",
+        "source:outline": "DOP40 NRW",
+        "website": "http://www.hackmann-gmbh.de",
+        "wheelchair": "yes"
+      },
+      "type": "way"
+    }
+  ],
+  "generator": "regol-server test",
+  "osm3s": {
+    "copyright": "The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.",
+    "timestamp_osm_base": "2026-12-11T00:00:00Z"
+  },
+  "version": 0.6
+}

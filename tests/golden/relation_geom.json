@@ -1,0 +1,281 @@
+{
+  "elements": [
+    {
+      "id": 8607,
+      "members": [
+        {
+          "geometry": [
+            {
+              "lat": 51.2158284,
+              "lon": 6.7669888
+            },
+            {
+              "lat": 51.2156394,
+              "lon": 6.7667809
+            },
+            {
+              "lat": 51.2154942,
+              "lon": 6.7671172
+            },
+            {
+              "lat": 51.2154779,
+              "lon": 6.7671549
+            },
+            {
+              "lat": 51.2156669,
+              "lon": 6.7673629
+            },
+            {
+              "lat": 51.2158284,
+              "lon": 6.7669888
+            }
+          ],
+          "ref": 23442873,
+          "role": "inner",
+          "type": "way"
+        },
+        {
+          "geometry": [
+            {
+              "lat": 51.2160646,
+              "lon": 6.7664301
+            },
+            {
+              "lat": 51.2158817,
+              "lon": 6.7662249
+            },
+            {
+              "lat": 51.2157164,
+              "lon": 6.7666004
+            },
+            {
+              "lat": 51.2158993,
+              "lon": 6.7668056
+            },
+            {
+              "lat": 51.2160646,
+              "lon": 6.7664301
+            }
+          ],
+          "ref": 23442874,
+          "role": "inner",
+          "type": "way"
+        },
+        {
+          "geometry": [
+            {
+              "lat": 51.2163057,
+              "lon": 6.7658803
+            },
+            {
+              "lat": 51.2161148,
+              "lon": 6.7656736
+            },
+            {
+              "lat": 51.2161021,
+              "lon": 6.7657036
+            },
+            {
+              "lat": 51.215954,
+              "lon": 6.766052
+            },
+            {
+              "lat": 51.2161449,
+              "lon": 6.7662588
+            },
+            {
+              "lat": 51.2163057,
+              "lon": 6.7658803
+            }
+          ],
+          "ref": 23442875,
+          "role": "inner",
+          "type": "way"
+        },
+        {
+          "geometry": [
+            {
+              "lat": 51.2157019,
+              "lon": 6.7676491
+            },
+            {
+              "lat": 51.2156735,
+              "lon": 6.7676181
+            },
+            {
+              "lat": 51.2153443,
+              "lon": 6.7672591
+            },
+            {
+              "lat": 51.2154332,
+              "lon": 6.7670514
+            },
+            {
+              "lat": 51.2160398,
+              "lon": 6.7656341
+            },
+            {
+              "lat": 51.2160913,
+              "lon": 6.7655137
+            },
+            {
+              "lat": 51.2161274,
+              "lon": 6.7654295
+            },
+            {
+              "lat": 51.2161319,
+              "lon": 6.7654344
+            },
+            {
+              "lat": 51.2162255,
+              "lon": 6.7655365
+            },
+            {
+              "lat": 51.2163432,
+              "lon": 6.7656649
+            },
+            {
+              "lat": 51.2163893,
+              "lon": 6.7657152
+            },
+            {
+              "lat": 51.2163986,
+              "lon": 6.7657254
+            },
+            {
+              "lat": 51.2164495,
+              "lon": 6.7657808
+            },
+            {
+              "lat": 51.2163948,
+              "lon": 6.7659084
+            },
+            {
+              "lat": 51.2164321,
+              "lon": 6.7659491
+            },
+            {
+              "lat": 51.2166337,
+              "lon": 6.766169
+            },
+            {
+              "lat": 51.2166387,
+              "lon": 6.7661745
+            },
+            {
+              "lat": 51.2165781,
+              "lon": 6.7663162
+            },
+            {
+              "lat": 51.216569,
+              "lon": 6.7663064
+            },
+            {
+              "lat": 51.216334,
+              "lon": 6.7660499
+            },
+            {
+              "lat": 51.2162143,
+              "lon": 6.7663296
+            },
+            {
+              "lat": 51.2164494,
+              "lon": 6.7665861
+            },
+            {
+              "lat": 51.2165423,
+              "lon": 6.7666875
+            },
+            {
+              "lat": 51.2165485,
+              "lon": 6.7666942
+            },
+            {
+              "lat": 51.2164745,
+              "lon": 6.766867
+            },
+            {
+              "lat": 51.216468,
+              "lon": 6.7668599
+            },
+            {
+              "lat": 51.2163735,
+              "lon": 6.7667569
+            },
+            {
+              "lat": 51.2161708,
+              "lon": 6.7665357
+            },
+            {
+              "lat": 51.2160067,
+              "lon": 6.766919
+            },
+            {
+              "lat": 51.2162095,
+              "lon": 6.7671401
+            },
+            {
+              "lat": 51.2163026,
+              "lon": 6.7672418
+            },
+            {
+              "lat": 51.216306,
+              "lon": 6.7672455
+            },
+            {
+              "lat": 51.2162307,
+              "lon": 6.7674215
+            },
+            {
+              "lat": 51.2159366,
+              "lon": 6.7671007
+            },
+            {
+              "lat": 51.2157905,
+              "lon": 6.767442
+            },
+            {
+              "lat": 51.2157019,
+              "lon": 6.7676491
+            }
+          ],
+          "ref": 23442872,
+          "role": "outer",
+          "type": "way"
+        }
+      ],
+      "tags": {
+        "addr:city": "Düsseldorf",
+        "addr:housenumber": "1",
+        "addr:place": "Am Polizeipräsidium",
+        "addr:postcode": "40219",
+        "architect": "A. Schäfer;A. Hein",
+        "building": "public",
+        "building:levels": "4",
+        "construction:end_date": "1932",
+        "construction:start_date": "1929",
+        "heritage": "8",
+        "heritage:operator": "Institut für Denkmalschutz und Denkmalpflege Düsseldorf",
+        "heritage:operator:short": "Denkmalamt Düsseldorf",
+        "heritage:ref": "716",
+        "heritage:since": "1984-09-28",
+        "heritage:website": "http://www.duesseldorf.de/cgi-bin/denkmal/dsneu.pl?nr=716",
+        "historic": "heritage",
+        "roof:shape": "flat",
+        "start_date": "1932",
+        "type": "multipolygon",
+        "wheelchair": "yes",
+        "wikidata": "Q1271210",
+        "wikimedia_commons": "Category:Polizeipräsidium Düsseldorf",
+        "wikipedia": "de:Polizeipräsidium Düsseldorf"
+      },
+      "type": "relation"
+    }
+  ],
+  "generator": "regol-server test",
+  "osm3s": {
+    "copyright": "The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.",
+    "timestamp_osm_base": "2026-12-11T00:00:00Z"
+  },
+  "version": 0.6
+}

@@ -1,0 +1,94 @@
+{
+  "elements": [
+    {
+      "id": 274813698,
+      "type": "node"
+    },
+    {
+      "id": 309941896,
+      "type": "node"
+    },
+    {
+      "id": 434538016,
+      "type": "node"
+    },
+    {
+      "id": 1342558112,
+      "type": "node"
+    },
+    {
+      "id": 1657542575,
+      "type": "node"
+    },
+    {
+      "id": 2935201845,
+      "type": "node"
+    },
+    {
+      "id": 3173188574,
+      "type": "node"
+    },
+    {
+      "id": 3247509241,
+      "type": "node"
+    },
+    {
+      "id": 3447019852,
+      "type": "node"
+    },
+    {
+      "id": 3622583327,
+      "type": "node"
+    },
+    {
+      "id": 4269707899,
+      "type": "node"
+    },
+    {
+      "id": 4734272271,
+      "type": "node"
+    },
+    {
+      "id": 4742773512,
+      "type": "node"
+    },
+    {
+      "id": 4742976169,
+      "type": "node"
+    },
+    {
+      "id": 8019266185,
+      "type": "node"
+    },
+    {
+      "id": 8322051521,
+      "type": "node"
+    },
+    {
+      "id": 10942931640,
+      "type": "node"
+    },
+    {
+      "id": 10944812216,
+      "type": "node"
+    },
+    {
+      "id": 10945665536,
+      "type": "node"
+    },
+    {
+      "id": 10945682455,
+      "type": "node"
+    },
+    {
+      "id": 13341018834,
+      "type": "node"
+    }
+  ],
+  "generator": "regol-server test",
+  "osm3s": {
+    "copyright": "The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.",
+    "timestamp_osm_base": "2026-12-11T00:00:00Z"
+  },
+  "version": 0.6
+}

@@ -1,0 +1,77 @@
+{
+  "elements": [
+    {
+      "id": 274813698,
+      "lat": 51.2009864,
+      "lon": 6.7631954,
+      "tags": {
+        "addr:city": "Düsseldorf",
+        "addr:country": "DE",
+        "addr:housenumber": "115",
+        "addr:postcode": "40221",
+        "addr:street": "Südring",
+        "amenity": "fuel",
+        "brand": "Aral",
+        "brand:wikidata": "Q565734",
+        "brand:wikipedia": "en:Aral AG",
+        "fuel:diesel": "yes",
+        "fuel:octane_95": "yes",
+        "fuel:octane_98": "yes",
+        "name": "Aral",
+        "operator": "Aral",
+        "payment:routex": "yes",
+        "wheelchair": "yes"
+      },
+      "type": "node"
+    },
+    {
+      "id": 309941896,
+      "lat": 51.2037313,
+      "lon": 6.719373,
+      "tags": {
+        "addr:city": "Neuss",
+        "addr:country": "DE",
+        "addr:housenumber": "2",
+        "addr:postcode": "41460",
+        "addr:street": "An der Hammer Brücke",
+        "amenity": "fuel",
+        "fuel:lpg": "yes",
+        "name": "McGAS",
+        "opening_hours": "Mo-Fr 07:00-18:00; Sa,Su off",
+        "operator": "McGAS",
+        "phone": "+49 2131 120708",
+        "shop": "no",
+        "website": "https://www.mcgas-tankstellen.de",
+        "wheelchair": "yes"
+      },
+      "type": "node"
+    },
+    {
+      "id": 434538016,
+      "lat": 51.1640508,
+      "lon": 6.7533633,
+      "tags": {
+        "addr:city": "Neuss",
+        "addr:country": "DE",
+        "addr:housenumber": "6",
+        "addr:postcode": "41468",
+        "addr:street": "Jagenbergstraße",
+        "amenity": "fuel",
+        "compressed_air": "no",
+        "fixme": "Öffnungszeiten",
+        "fuel:diesel": "yes",
+        "fuel:e10": "yes",
+        "fuel:octane_95": "yes",
+        "operator": "METRO",
+        "wheelchair": "limited"
+      },
+      "type": "node"
+    }
+  ],
+  "generator": "regol-server test",
+  "osm3s": {
+    "copyright": "The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.",
+    "timestamp_osm_base": "2026-12-11T00:00:00Z"
+  },
+  "version": 0.6
+}
