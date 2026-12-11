@@ -1,19 +1,76 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
+  "extends": [
+    "config:recommended",
+    "helpers:pinGitHubActionDigests"
+  ],
   "minimumReleaseAge": "14 days",
   "packageRules": [
     {
       "description": "regol is pinned to the OpenMapX fork through [patch.crates-io]; move to crates.io by hand",
-      "matchPackageNames": ["regol", "regol-overpass"],
+      "matchPackageNames": [
+        "regol",
+        "regol-overpass"
+      ],
       "dependencyDashboardApproval": true
     },
     {
       "description": "Keep the builder on the Rust version CI uses",
-      "matchDatasources": ["docker"],
-      "matchPackageNames": ["rust"],
-      "matchUpdateTypes": ["major", "minor"],
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "rust"
+      ],
+      "matchUpdateTypes": [
+        "major",
+        "minor"
+      ],
       "dependencyDashboardApproval": true
+    },
+    {
+      "description": "cargo-deny 0.22 needs Rust 1.95; CI and the builder use 1.91",
+      "matchDatasources": [
+        "crate"
+      ],
+      "matchPackageNames": [
+        "cargo-deny"
+      ],
+      "allowedVersions": "<0.22"
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Cargo tools the Dockerfile installs",
+      "managerFilePatterns": [
+        "/(^|/)Dockerfile$/"
+      ],
+      "matchStrings": [
+        "cargo install [^\\n]*?(?<depName>cargo-[a-z-]+)@(?<currentValue>\\d+\\.\\d+\\.\\d+)"
+      ],
+      "datasourceTemplate": "crate"
+    },
+    {
+      "customType": "regex",
+      "description": "Cargo tools that CI installs with taiki-e/install-action",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/[^/]+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "tool: (?<depName>cargo-[a-z-]+)@(?<currentValue>\\d+\\.\\d+\\.\\d+)"
+      ],
+      "datasourceTemplate": "crate"
+    },
+    {
+      "customType": "regex",
+      "description": "Versions marked with a renovate comment, such as Trivy's",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/[^/]+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>[a-z-]+) depName=(?<depName>\\S+)\\s+[A-Za-z_-]+: \"?(?<currentValue>[^\\s\"]+)\"?"
+      ]
     }
   ]
 }
