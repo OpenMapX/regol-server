@@ -17,7 +17,7 @@ await upstream review. Upstream discussion:
 | `regol-server serve` (the default) | Serve the Overpass API on `REGOL_LISTEN` |
 | `regol-server build <pbf> <out> [--memory-limit-mib N]` | Build a GOL; the server runs this as a child process |
 | `regol-server healthcheck` | Exit 0 when `/healthz` answers 200 (for the distroless image) |
-| `regol-server corpus <file> [--expectations <file>]` | Run every `ql` of a JSON array of `{id, ql}` against the fixture GOL; exit nonzero naming each entry that answered 400, a remark, or fewer elements than its `minElements` |
+| `regol-server corpus <file> [--expectations <file>]` | Run every `ql` of a JSON array of `{id, ql}` against the fixture GOL; exit nonzero naming each entry that answered 400, a remark, or, when an expectations file is given, fewer elements than its `minElements` |
 
 ## HTTP
 
@@ -109,7 +109,11 @@ port 8080. It contains:
   `tests/fixtures/area.osm.pbf`. It is OpenStreetMap data, © OpenStreetMap
   contributors, under the ODbL 1.0; its notice is at `/usr/share/regol/NOTICE`;
 - the corpus's minimum element counts at
-  `/usr/share/regol/corpus-expectations.json`, which `corpus` uses by default;
+  `/usr/share/regol/corpus-expectations.json`, for
+  `corpus --expectations /usr/share/regol/corpus-expectations.json`. `corpus`
+  never applies them by default: OpenMapX runs its own, possibly newer, corpus
+  against a pinned image, and an entry there that kept its ID but changed its
+  query must not fail on this image's counts;
 - the crate licences at `/usr/share/doc/regol-server/THIRD_PARTY_LICENSES.html`.
 
 ```sh
@@ -133,8 +137,8 @@ its format stays OpenMapX's. `corpus/expectations.json` gives each entry a
 `minElements`, the element count measured on the fixture GOL, so that an empty
 answer fails. `winter-sports-areas` is 0: the fixture area has no
 `landuse=winter_sports` or `site=piste` features.
-`tests/corpus.rs` runs every entry with these minimums and expects all of them
-to pass.
+`tests/corpus.rs`, the CI image job and `corpus-weekly.yml` pass this file
+with `--expectations` and expect every entry to pass.
 
 regol and regol-overpass come from one revision of the fork, set in
 `Cargo.toml`'s `[patch.crates-io]` and in `deny.toml`'s `allow-git`. cargo-deny

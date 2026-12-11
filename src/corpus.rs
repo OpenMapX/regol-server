@@ -18,7 +18,8 @@ use crate::{
 pub const FIXTURE_GOL: &str = "/usr/share/regol/fixture.gol";
 /// Overrides [`FIXTURE_GOL`], for tests.
 pub const FIXTURE_GOL_ENV: &str = "REGOL_FIXTURE_GOL";
-/// The minimum element counts baked into the image, from `corpus/expectations.json`.
+/// The image's copy of `corpus/expectations.json`, for `corpus --expectations`.
+/// It is never applied by default.
 pub const EXPECTATIONS: &str = "/usr/share/regol/corpus-expectations.json";
 
 /// A corpus entry. Other fields, such as `caller`, are ignored.

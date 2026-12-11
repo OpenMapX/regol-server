@@ -85,3 +85,7 @@ jobs:
           docker run --rm regol-server:ci --version
           printf '[{"id":"smoke","ql":"[out:json];node[amenity=fuel](51.16,6.60,51.24,6.80);out 1;"}]' \
             | docker run --rm -i regol-server:ci corpus /dev/stdin
+      - name: Run the committed corpus with the image's expectations
+        run: |
+          docker run --rm -i regol-server:ci corpus /dev/stdin \
+            --expectations /usr/share/regol/corpus-expectations.json < corpus/openmapx.json

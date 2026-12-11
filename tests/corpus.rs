@@ -122,3 +122,34 @@ fn too_few_elements_fail() {
         "{stdout}"
     );
 }
+
+#[test]
+fn without_expectations_an_answer_is_enough() {
+    let empty = serde_json::json!([{
+        "id": "poi-category",
+        "ql": "[out:json];node[amenity=no_such_amenity](51.16,6.60,51.24,6.80);out;"
+    }]);
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), serde_json::to_vec(&empty).unwrap()).unwrap();
+
+    let without = Command::new(env!("CARGO_BIN_EXE_regol-server"))
+        .arg("corpus")
+        .arg(file.path())
+        .env("REGOL_FIXTURE_GOL", common::fixture_path())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&without.stdout);
+    assert!(without.status.success(), "{stdout}");
+    assert!(stdout.contains("1 of 1 corpus entries passed"), "{stdout}");
+
+    // The same entry ID with the committed expectations needs its elements.
+    let with = corpus(file.path());
+    assert!(!with.status.success());
+    assert_eq!(
+        failures(&with),
+        [format!(
+            "poi-category: 0 elements, fewer than the expected {}",
+            read_json(&committed("corpus/expectations.json"))["poi-category"]["minElements"]
+        )]
+    );
+}

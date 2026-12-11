@@ -37,8 +37,9 @@ enum Command {
     /// Run every `ql` of a JSON corpus against the fixture GOL.
     Corpus {
         file: PathBuf,
-        /// Minimum element counts by entry ID. Defaults to the image's
-        /// `/usr/share/regol/corpus-expectations.json` when it exists.
+        /// Minimum element counts by entry ID. Without it, every entry only
+        /// needs to answer without a 400 or a remark. The image carries
+        /// regol-server's own at `/usr/share/regol/corpus-expectations.json`.
         #[arg(long)]
         expectations: Option<PathBuf>,
     },
@@ -92,8 +93,8 @@ fn corpus(file: &Path, expectations: Option<PathBuf>) -> Result<(), Box<dyn std:
     let entries: Vec<Entry> = serde_json::from_slice(&std::fs::read(file)?)?;
     let gol = std::env::var_os(corpus::FIXTURE_GOL_ENV)
         .map_or_else(|| PathBuf::from(corpus::FIXTURE_GOL), PathBuf::from);
-    let expectations = expectations
-        .or_else(|| Some(PathBuf::from(corpus::EXPECTATIONS)).filter(|path| path.exists()));
+    // Only an explicit file: OpenMapX runs its own, possibly newer, corpus,
+    // whose entries need not match regol-server's counts for the same ID.
     let expectations: Expectations = match &expectations {
         Some(path) => {
             tracing::info!(file = %path.display(), "minimum element counts");

@@ -43,7 +43,9 @@ jobs:
         id: corpus
         run: |
           set +e
-          docker run --rm -i regol-server:corpus corpus /dev/stdin < openmapx-corpus.json > corpus.out 2>&1
+          docker run --rm -i regol-server:corpus corpus /dev/stdin \
+            --expectations /usr/share/regol/corpus-expectations.json \
+            < openmapx-corpus.json > corpus.out 2>&1
           status=$?
           cat corpus.out
           {
