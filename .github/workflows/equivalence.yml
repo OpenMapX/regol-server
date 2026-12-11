@@ -1,0 +1,90 @@
+name: Equivalence with Overpass
+
+on:
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # The digest OpenMapX pins in services/overpass/service.json.
+  OVERPASS_IMAGE: wiktorn/overpass-api@sha256:9bb5f4a9b54cd225bf828c04c67e7f4010650ff4d70b72157a9473a9ba02d93c
+
+jobs:
+  equivalence:
+    name: Corpus on Overpass and regol-server
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare the fixture for both engines
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends osmium-tool
+          mkdir -p work/overpass-osm work/regol-osm work/regol-data
+          osmium cat tests/fixtures/area.osm.pbf -o work/overpass-osm/area.osm.bz2
+          osmium cat tests/fixtures/area.osm.pbf -f opl | cut -d ' ' -f 1 > work/present-ids.txt
+          cp tests/fixtures/area.osm.pbf work/regol-osm/data.osm.pbf
+
+      - name: Start Overpass
+        run: |
+          docker run --detach --name overpass --publish 127.0.0.1:12345:80 \
+            --volume "$PWD/work/overpass-osm:/osm:ro" \
+            --env OVERPASS_MODE=init \
+            --env OVERPASS_META=no \
+            --env OVERPASS_PLANET_URL=file:///osm/area.osm.bz2 \
+            --env OVERPASS_STOP_AFTER_INIT=false \
+            --env OVERPASS_UPDATE_SLEEP=86400 \
+            "$OVERPASS_IMAGE"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build regol-server
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: regol-server:equivalence
+          cache-from: type=gha
+
+      - name: Start regol-server
+        run: |
+          docker run --detach --name regol --publish 127.0.0.1:8084:8080 \
+            --user "$(id -u):$(id -g)" \
+            --volume "$PWD/work/regol-osm:/osm:ro" \
+            --volume "$PWD/work/regol-data:/var/lib/regol" \
+            regol-server:equivalence
+
+      - name: Wait for both engines
+        run: |
+          ready() { curl --silent --fail --output /dev/null "$1"; }
+          for _ in $(seq 1 180); do
+            if ready http://127.0.0.1:8084/api/status \
+              && ready "http://127.0.0.1:12345/api/interpreter?data=%5Bout%3Ajson%5D%3Bnode(51.2%2C6.7%2C51.21%2C6.71)%3Bout%20count%3B"; then
+              exit 0
+            fi
+            sleep 10
+          done
+          docker logs --tail 50 overpass
+          docker logs --tail 50 regol
+          exit 1
+
+      - name: Compare
+        run: |
+          python3 scripts/equivalence.py \
+            --corpus corpus/openmapx.json \
+            --overpass http://127.0.0.1:12345/api/interpreter \
+            --regol http://127.0.0.1:8084/api/interpreter \
+            --allowlist equivalence-allowlist.json \
+            --present-ids work/present-ids.txt
+
+      - name: Engine logs
+        if: failure()
+        run: |
+          docker logs --tail 100 overpass || true
+          docker logs --tail 100 regol || true

@@ -1,0 +1,7 @@
+[
+  {
+    "id": "poi-preset-empty",
+    "match": "status: overpass 200, regol-server 400",
+    "reason": "buildPresetQuery({}) emits the empty union `(\n);`. Overpass answers it with no elements; regol's compiler refuses an empty union (\"A union needs at least one selection.\"). Remove this entry when OpenMapX stops sending that query or regol accepts an empty union."
+  }
+]
