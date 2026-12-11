@@ -544,6 +544,28 @@ fn different_build_memory_resets_the_backoff() {
 }
 
 #[test]
+fn different_fingerprint_resets_the_backoff() {
+    let setup = Setup::new();
+    let env = MockEnv::new();
+    failed_once(&setup, &env);
+    let mut recorded = Recorded::load(&setup.config.data_dir).unwrap();
+    recorded.backoff.as_mut().unwrap().fingerprint = "regol-server 0.0.0; regol 0.0.0".into();
+    recorded.store(&setup.config.data_dir).unwrap();
+
+    let restarted = Setup {
+        handle: Arc::new(LibraryHandle::default()),
+        progress: Arc::new(Progress::default()),
+        ..setup
+    };
+    let mut lifecycle = restarted.lifecycle(env.clone());
+    lifecycle.start();
+    assert_eq!(restarted.progress.get(), BuildState::Idle);
+    assert_eq!(lifecycle.poll(), Poll::Pending);
+    assert_eq!(lifecycle.poll(), Poll::Built);
+    assert_eq!(env.builds(), 3);
+}
+
+#[test]
 fn corrected_source_resets_the_backoff() {
     let setup = Setup::new();
     let env = MockEnv::new();
