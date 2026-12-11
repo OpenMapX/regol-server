@@ -60,6 +60,7 @@ pub fn served(library: Library<MappedFile>) -> Served {
         library,
         gol: "fixture.gol".into(),
         timestamp_osm_base: TIMESTAMP.into(),
+        timestamp_from_mtime: false,
     }
 }
 

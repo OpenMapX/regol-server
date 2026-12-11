@@ -105,3 +105,26 @@ fn healthcheck_exit_codes() {
     assert!(!healthcheck(Some(app(false, BuildState::Building))));
     assert!(!healthcheck(None));
 }
+
+#[tokio::test]
+async fn status_names_an_mtime_data_age() {
+    let handle = Arc::new(LibraryHandle::default());
+    handle.swap(regol_server::library::Served {
+        timestamp_from_mtime: true,
+        ..common::served(common::fixture())
+    });
+    let limits = Limits {
+        max_timeout: Duration::from_secs(180),
+        queue_wait: Duration::from_secs(15),
+        slots: 2,
+    };
+    let router = regol_server::router(
+        Interpreter::new(handle, limits),
+        Arc::new(Progress::default()),
+    );
+    let (_, text) = fetch(&router, "/api/status").await;
+    assert!(
+        text.contains("regol: data 2026-12-11T00:00:00Z (the PBF's mtime)\n"),
+        "{text}"
+    );
+}

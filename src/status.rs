@@ -54,9 +54,14 @@ impl Status {
              regol: build {build}\n",
             builder::rfc3339(now),
             self.slots.available_permits(),
-            served
-                .as_ref()
-                .map_or("none", |served| &served.timestamp_osm_base),
+            served.as_ref().map_or_else(
+                || "none".to_owned(),
+                |served| if served.timestamp_from_mtime {
+                    format!("{} (the PBF's mtime)", served.timestamp_osm_base)
+                } else {
+                    served.timestamp_osm_base.clone()
+                }
+            ),
             served.as_ref().map_or("none", |served| &served.gol),
         );
         let status = if served.is_some() {

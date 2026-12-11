@@ -30,6 +30,7 @@ pub fn check(gol: &Path, entries: &[Entry]) -> Result<Vec<(String, String)>, Str
         library: open_gol(gol)?,
         gol: gol.display().to_string(),
         timestamp_osm_base: "fixture".into(),
+        timestamp_from_mtime: false,
     };
     let pool = rayon::ThreadPoolBuilder::new()
         .build()

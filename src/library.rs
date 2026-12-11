@@ -30,6 +30,8 @@ pub struct Served {
     pub gol: String,
     /// The source PBF's replication timestamp, as Overpass's `timestamp_osm_base`.
     pub timestamp_osm_base: String,
+    /// The PBF header had no replication timestamp; the file's mtime stands in.
+    pub timestamp_from_mtime: bool,
 }
 
 /// The GOL that new queries use. A query keeps the `Arc` it started with, and
@@ -68,6 +70,9 @@ pub struct SourceId {
     /// Read during a build; empty while polling.
     #[serde(default)]
     pub replication_timestamp: String,
+    /// The replication timestamp is the file's mtime, for want of one in the PBF header.
+    #[serde(default)]
+    pub replication_timestamp_from_mtime: bool,
 }
 
 impl SourceId {
@@ -82,6 +87,7 @@ impl SourceId {
                 .saturating_mul(1_000_000_000)
                 .saturating_add(meta.mtime_nsec()),
             replication_timestamp: String::new(),
+            replication_timestamp_from_mtime: false,
         })
     }
 
@@ -495,14 +501,12 @@ impl<E: Env> Lifecycle<E> {
                 dir.display()
             ));
         }
-        source.replication_timestamp = match builder::replication_timestamp(&pbf) {
-            Ok(Some(timestamp)) => timestamp,
-            Ok(None) => mtime(&source),
-            Err(e) => {
-                tracing::warn!("cannot read the PBF header, using its mtime: {e}");
-                mtime(&source)
-            }
-        };
+        let header = builder::replication_timestamp(&pbf).unwrap_or_else(|e| {
+            tracing::warn!("cannot read the PBF header, using its mtime: {e}");
+            None
+        });
+        source.replication_timestamp_from_mtime = header.is_none();
+        source.replication_timestamp = header.unwrap_or_else(|| mtime(&source));
         let gol = self.new_gol_name();
         let path = dir.join(&gol);
         let state = State {
@@ -588,6 +592,7 @@ fn served(library: Gol, state: &State) -> Served {
         library,
         gol: state.gol.clone(),
         timestamp_osm_base: state.source.replication_timestamp.clone(),
+        timestamp_from_mtime: state.source.replication_timestamp_from_mtime,
     }
 }
 

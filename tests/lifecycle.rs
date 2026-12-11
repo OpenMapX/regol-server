@@ -180,6 +180,7 @@ fn first_start_builds_and_serves() {
         .unwrap();
     let expected = builder::rfc3339(mtime);
     assert_eq!(served.timestamp_osm_base, expected);
+    assert!(served.timestamp_from_mtime);
 
     let state = State::load(&setup.config.data_dir).unwrap().unwrap();
     assert_eq!(state.gol, served.gol);
