@@ -77,7 +77,9 @@ pub enum Outcome {
     Remark { body: Vec<u8>, remark: String },
     /// HTTP 400 with an Overpass-style error page, for example `line 1: static error: …`.
     Refused(String),
-    /// HTTP 500.
+    /// An internal failure, such as a misaligned way or a panic. It is logged and
+    /// answered like other runtime errors, with HTTP 400, so that OpenMapX can
+    /// move on to a local Overpass.
     Failed(String),
 }
 
@@ -328,19 +330,24 @@ impl Interpreter {
             run(&served, request, timeout, &pool)
         })
         .await
-        .unwrap_or_else(|error| Outcome::Failed(error.to_string()));
-        match outcome {
-            Outcome::Elements(body) | Outcome::Remark { body, .. } => {
-                ([(header::CONTENT_TYPE, "application/json")], body).into_response()
-            }
-            Outcome::Refused(message) => error_page(StatusCode::BAD_REQUEST, &message),
-            Outcome::Failed(message) => {
-                tracing::error!(%message, "query failed");
-                error_page(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    &format!("runtime error: {message}"),
-                )
-            }
+        .unwrap_or_else(|error| Outcome::Failed(format!("query panic: {error}")));
+        respond(outcome)
+    }
+}
+
+/// The HTTP answer for an outcome.
+pub fn respond(outcome: Outcome) -> Response {
+    match outcome {
+        Outcome::Elements(body) | Outcome::Remark { body, .. } => {
+            ([(header::CONTENT_TYPE, "application/json")], body).into_response()
+        }
+        Outcome::Refused(message) => error_page(StatusCode::BAD_REQUEST, &message),
+        Outcome::Failed(message) => {
+            tracing::error!(%message, "query failed");
+            error_page(
+                StatusCode::BAD_REQUEST,
+                &format!("line 1: runtime error: {message}"),
+            )
         }
     }
 }

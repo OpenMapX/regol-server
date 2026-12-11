@@ -8,7 +8,7 @@ use std::{
 use axum::{Router, http::StatusCode};
 use common::{get, get_query, post_form, post_raw, send};
 use regol_server::{
-    interpreter::{Interpreter, Limits},
+    interpreter::{self, Interpreter, Limits, Outcome},
     library::{LibraryHandle, Served},
 };
 use serde_json::Value;
@@ -196,5 +196,25 @@ async fn queue_wait_never_exceeds_query_timeout() {
     assert!(
         waited >= Duration::from_millis(900) && waited < Duration::from_secs(5),
         "{waited:?}"
+    );
+}
+
+#[test]
+fn internal_failure_is_a_runtime_error_400() {
+    let response = interpreter::respond(Outcome::Failed(
+        "way 7: node IDs and geometry are not aligned".into(),
+    ));
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(http_body_util::BodyExt::collect(response.into_body()))
+        .unwrap()
+        .to_bytes();
+    let body = String::from_utf8(body.to_vec()).unwrap();
+    assert!(
+        body.contains(
+            "Error</strong>: line 1: runtime error: way 7: node IDs and geometry are not aligned"
+        ),
+        "{body}"
     );
 }

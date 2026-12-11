@@ -43,7 +43,7 @@ pub fn check(gol: &Path, entries: &[Entry]) -> Result<Vec<(String, String)>, Str
                     Outcome::Elements(_) => None,
                     Outcome::Remark { remark, .. } => Some(format!("remark {remark}")),
                     Outcome::Refused(message) => Some(format!("400 {message}")),
-                    Outcome::Failed(message) => Some(format!("500 {message}")),
+                    Outcome::Failed(message) => Some(format!("400 internal: {message}")),
                 }
             }
         };
