@@ -26,11 +26,13 @@ RUN /out/regol-server build tests/fixtures/area.osm.pbf /out/fixture.gol \
 
 FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
 LABEL org.opencontainers.image.title="regol-server" \
-      org.opencontainers.image.description="Overpass-compatible HTTP server over regol GOL snapshots" \
+      org.opencontainers.image.description="Overpass-compatible HTTP server over regol GOL snapshots. The bundled fixture data in /usr/share/regol is © OpenStreetMap contributors, ODbL 1.0 (see /usr/share/regol/NOTICE)." \
       org.opencontainers.image.source="https://github.com/OpenMapX/regol-server" \
       org.opencontainers.image.licenses="Apache-2.0"
 COPY --from=builder /out/regol-server /regol-server
 COPY --from=builder /out/fixture.gol /usr/share/regol/fixture.gol
+# The fixture GOL is OpenStreetMap data under the ODbL; its notice travels with it.
+COPY tests/fixtures/NOTICE /usr/share/regol/NOTICE
 COPY --from=builder /out/THIRD_PARTY_LICENSES.html /usr/share/doc/regol-server/THIRD_PARTY_LICENSES.html
 # A named volume at the data directory inherits this owner.
 COPY --from=builder --chown=65532:65532 /out/data /var/lib/regol
