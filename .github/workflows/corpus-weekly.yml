@@ -49,7 +49,7 @@ jobs:
           status=$?
           cat corpus.out
           {
-            echo "The OpenMapX query corpus on \`main\` does not run on regol-server."
+            echo "The OpenMapX query corpus on \`main\` does not run on regol-server, or an entry returned fewer elements than \`corpus/expectations.json\` expects."
             echo
             echo "Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
             echo

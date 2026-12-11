@@ -154,7 +154,11 @@ new one in that test and in `BUDGET_MESSAGES` in `src/interpreter.rs`. It does
 the same for regol's `Error::Limit` names (`resource limit exceeded: …`): the
 work and size budgets of `regol::Limits` are in `REGOL_BUDGET_LIMITS`, while
 limits that signal a corrupt GOL or deep nesting, such as `R-tree depth`, stay
-runtime-error 400s.
+runtime-error 400s. The per-feature size limits (`tags`, `relation members`,
+`way coordinates` and the like) count as budgets too. At regol's defaults no
+valid OSM feature reaches them, so in practice only a damaged GOL would, and
+then the remark makes a client shrink its area in vain until the GOL is
+rebuilt.
 
 ## Workflows
 

@@ -284,8 +284,9 @@ async fn queue_wait_counts_against_the_query_timeout() {
     let started = Instant::now();
     let ql = SLOW.replace("[out:json]", "[out:json][timeout:1]");
     let request = tokio::spawn(async move { send(&router, post_form(&ql)).await });
-    // The slot frees after 900 ms of the query's 1 s, when only 100 ms would
-    // remain: a 429 that lets the client move on, not the timeout remark.
+    // The wait is capped at half the query's 1 s, so the request gets its 429
+    // at 500 ms, before the slot frees at 900 ms: a 429 lets the client move
+    // on, where the timeout remark would end its chain.
     tokio::time::sleep(Duration::from_millis(900)).await;
     drop(busy);
     let (status, _, _) = request.await.unwrap();
