@@ -1,0 +1,66 @@
+{
+  "alerts": {
+    "count": 29,
+    "sha256": "2e49e16ffcc44e84ca4bca0f95704937d0557e3cfabcba2b1c0d39ac904e3fc5"
+  },
+  "hiking": {
+    "count": 42,
+    "sha256": "fd4c93617be76f6251514b82d3bb6259a5b265e49208e3b1c082e2da88b248d6"
+  },
+  "junctions": {
+    "count": 4,
+    "sha256": "03fd576518a7608623762e9e821198419c544561c1ebd779ef812629a3c7f519"
+  },
+  "landmarks": {
+    "count": 8,
+    "sha256": "25fe2ec0333b661516e75b385f3a48e50b5d2d8d046bec30fe3f75ece3e6d227"
+  },
+  "nautical": {
+    "count": 7,
+    "sha256": "610e21dafc0b04a4fbe0a01699a4315d12abf24ad3271d366fa916e6a281efab"
+  },
+  "neighborhoods": {
+    "count": 56,
+    "sha256": "e8b973504f0b3e99fbd17df88c88f5b5338d0a2b45c086f6eafd989727e6b208"
+  },
+  "place-lookup": {
+    "count": 1,
+    "sha256": "6d74bb13ed297f9f60cb5e98812dfa77dc1113fdeedc4d0e9373e54e0d72fe30"
+  },
+  "poi-attributes": {
+    "count": 18,
+    "sha256": "a5c8ef08e28270887c70e401a0cf76f7b6799b05042ad63240d323a9a61c2198"
+  },
+  "poi-category": {
+    "count": 43,
+    "sha256": "bc409aae3e104684a19a056e836a4f3d095dc34c69a040816629ea4795e482b7"
+  },
+  "poi-filter": {
+    "count": 18,
+    "sha256": "dbcb066b946834d3377fec8b6139fdc05f0e5c07cc23ec0a659913a7957031ce"
+  },
+  "poi-preset": {
+    "count": 32,
+    "sha256": "49dcab6b2ca37ade2d6a3bc4183fe8378e434d4e94e3e8df4aa987f7bdb628cb"
+  },
+  "poi-text": {
+    "count": 15,
+    "sha256": "c44d068fa6402943ed1beb310d29766b3f158569d4884adbf5a2374bdde11114"
+  },
+  "stop-area": {
+    "count": 10,
+    "sha256": "ebbf33643a45028e29aabd6d9c92b222b496031d8faefb1d63d1ab44bd54590a"
+  },
+  "transit-overpass": {
+    "count": 1007,
+    "sha256": "522792852e6170e6a633bae3f18103d5c409a4ba1fec623a4038a7087a6b26c3"
+  },
+  "winter-sports": {
+    "count": 8,
+    "sha256": "d18c4f469f20f66bdef6c4f62be4749e541e66afdad09af8dbc462f5c59c7ced"
+  },
+  "winter-sports-areas": {
+    "count": 0,
+    "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+  }
+}

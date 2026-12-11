@@ -54,6 +54,7 @@ fn assert_aligned(value: &Value, closed: bool) {
 #[test]
 fn node_body() {
     let value = run("node_body", "node[amenity=fuel]", "body 1");
+    check_envelope(&value);
     let node = &elements(&value)[0];
     assert!(node["lat"].is_number() && node["lon"].is_number());
     assert!(node["tags"].is_object());
@@ -189,9 +190,7 @@ fn strips_geodesk_tags() {
     assert!(tags.keys().all(|key| !key.starts_with("geodesk:")));
 }
 
-#[test]
-fn envelope() {
-    let value = run("node_body", "node[amenity=fuel]", "body 1");
+fn check_envelope(value: &Value) {
     assert_eq!(value["version"], 0.6);
     assert_eq!(value["osm3s"]["timestamp_osm_base"], "2026-12-11T00:00:00Z");
     assert!(

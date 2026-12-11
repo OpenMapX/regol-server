@@ -1,0 +1,8 @@
+n1 v1 Tamenity=fuel x6.701 y51.201
+n2 v1 T x6.702 y51.201
+n3 v1 T x6.702 y51.202
+w10 v1 Tlanduse=winter_sports Nn1,n2,n3,n1
+w11 v1 T Nn1,n2,n3
+r20 v1 Ttype=multipolygon,landuse=winter_sports Mw10@outer
+r21 v1 Ttype=multipolygon,name=Broken Mw11@outer
+r22 v1 Ttype=route,route=hiking Mw10@,w99@

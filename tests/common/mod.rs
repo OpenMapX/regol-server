@@ -14,6 +14,7 @@ use axum::{
 use http_body_util::BodyExt;
 use regol::{Library, source::MappedFile};
 use regol_server::library::Served;
+use sha2::{Digest, Sha256};
 use tower::ServiceExt;
 
 /// The committed fixture extract.
@@ -25,23 +26,39 @@ pub fn fixture_pbf() -> PathBuf {
 /// directory. A file lock serialises test binaries that start together.
 pub fn fixture_path() -> &'static Path {
     static PATH: OnceLock<PathBuf> = OnceLock::new();
-    PATH.get_or_init(|| {
-        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
-        std::fs::create_dir_all(dir).unwrap();
-        let lock = File::create(dir.join("fixture.lock")).unwrap();
-        lock.lock().unwrap();
-        let pbf = fixture_pbf();
-        let size = std::fs::metadata(&pbf).unwrap().len();
-        let path = dir.join(format!(
-            "fixture-{}-{size}.gol",
-            regol_server::REGOL_VERSION
-        ));
-        if !path.exists() {
-            // regol publishes the output atomically.
-            regol::build::build_pbf(&pbf, &path).unwrap();
-        }
-        path
-    })
+    PATH.get_or_init(|| build_fixture(&fixture_pbf()))
+}
+
+pub fn edges_pbf() -> PathBuf {
+    fixture_pbf().with_file_name("edges.osm.pbf")
+}
+
+pub fn edges_path() -> &'static Path {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| build_fixture(&edges_pbf()))
+}
+
+pub fn fixture_key(bytes: &[u8], fingerprint: &str) -> String {
+    let digest = Sha256::new()
+        .chain_update(Sha256::digest(bytes))
+        .chain_update(fingerprint)
+        .finalize();
+    format!("fixture-{digest:x}.gol")
+}
+
+fn build_fixture(pbf: &Path) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    std::fs::create_dir_all(dir).unwrap();
+    let lock = File::create(dir.join("fixture.lock")).unwrap();
+    lock.lock().unwrap();
+    let path = dir.join(fixture_key(
+        &std::fs::read(pbf).unwrap(),
+        &regol_server::builder::fingerprint(),
+    ));
+    if !path.exists() {
+        regol::build::build_pbf(pbf, &path).unwrap();
+    }
+    path
 }
 
 pub fn fixture() -> Library<MappedFile> {

@@ -47,6 +47,9 @@ pub fn check(
     entries: &[Entry],
     expectations: &Expectations,
 ) -> Result<Vec<(String, String)>, String> {
+    if entries.is_empty() {
+        return Err("the corpus is empty".into());
+    }
     let served = Served {
         library: open_gol(gol)?,
         gol: gol.display().to_string(),

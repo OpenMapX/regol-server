@@ -129,8 +129,17 @@ Use Rust 1.91: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
 
 `tests/fixtures/area.osm.pbf` covers Kaarst, Neuss and western Düsseldorf (see
 its NOTICE for the ODbL attribution). Tests build its GOL once in Cargo's
-target directory; no GOL is committed. Regenerate the serialisation goldens with
-`UPDATE_GOLDEN=1 cargo test --test serialize` and review the diff.
+target directory. The cache key covers the PBF bytes and build fingerprint.
+The synthetic edge cases in `tests/fixtures/edges.opl` include winter sports
+areas, an unclosed multipolygon and a relation with a member outside the
+extract. Rebuild that small fixture with
+`osmium cat tests/fixtures/edges.opl -O -o tests/fixtures/edges.osm.pbf`.
+
+The CLI rejects an empty corpus. For the committed queries the Rust tests
+also check counts and SHA-256 digests of the JSON element arrays, with object
+keys sorted and all array order preserved. To regenerate after an intentional
+change, run `UPDATE_GOLDEN=1 cargo test --locked --test serialize --test corpus`,
+review the diff and run again without `UPDATE_GOLDEN`.
 
 `corpus/openmapx.json` is a copy of OpenMapX's `scripts/osm-query-corpus.json`;
 its format stays OpenMapX's. `corpus/expectations.json` gives each entry a
