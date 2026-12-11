@@ -4,9 +4,11 @@
 use std::{
     fs::File,
     io::{self, Read},
+    os::unix::process::CommandExt,
     path::{Path, PathBuf},
-    process::Command,
-    time::{Duration, SystemTime},
+    process::{Command, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant, SystemTime},
 };
 
 use regol::build::BuildOptions;
@@ -58,12 +60,19 @@ pub trait Env: Send + 'static {
     fn now(&self) -> SystemTime;
     /// Bytes available to an unprivileged process in `dir`.
     fn free_space(&self, dir: &Path) -> io::Result<u64>;
-    /// Build `out` from `pbf`. Returns a description of the failure.
-    fn build(&self, pbf: &Path, out: &Path, memory_limit_mib: u64) -> Result<(), String>;
+    fn build(&self, job: Build<'_>) -> Result<(), String>;
 }
 
-/// Builds in a child process of this binary, so that a build's memory peak or
-/// an OOM kill does not take down the serving process.
+/// The input is already open and has passed the poll identity check.
+pub struct Build<'a> {
+    pub pbf: File,
+    pub out: &'a Path,
+    pub lock: &'a File,
+    pub memory_limit_mib: u64,
+    pub timeout: Duration,
+    pub stopping: &'a AtomicBool,
+}
+
 pub struct SystemEnv {
     pub exe: PathBuf,
 }
@@ -86,26 +95,56 @@ impl Env for SystemEnv {
         Ok(stat.f_bavail.saturating_mul(stat.f_frsize))
     }
 
-    fn build(&self, pbf: &Path, out: &Path, memory_limit_mib: u64) -> Result<(), String> {
-        let status = Command::new(&self.exe)
+    fn build(&self, job: Build<'_>) -> Result<(), String> {
+        let mut command = Command::new(&self.exe);
+        command
             .arg("build")
-            .arg(pbf)
-            .arg(out)
+            .stdin(Stdio::from(job.pbf))
+            .arg("/proc/self/fd/0")
+            .arg(job.out)
             .arg("--memory-limit-mib")
-            .arg(memory_limit_mib.to_string())
-            .status()
-            .map_err(|e| format!("cannot start the build: {e}"))?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(format!("the build process failed ({status})"))
+            .arg(job.memory_limit_mib.to_string());
+        // Keep the directory locked even if the parent is killed during a build.
+        let lock = job.lock.try_clone().map_err(|e| e.to_string())?;
+        // SAFETY: only fcntl runs between fork and exec. It changes the child's
+        // descriptor flags, leaving the parent's close-on-exec flag alone.
+        unsafe {
+            command.pre_exec(move || {
+                rustix::io::fcntl_setfd(&lock, rustix::io::FdFlags::empty()).map_err(Into::into)
+            });
         }
+        let mut child = command
+            .spawn()
+            .map_err(|e| format!("cannot start the build: {e}"))?;
+        let started = Instant::now();
+        let failure = loop {
+            match child.try_wait() {
+                Ok(Some(status)) if status.success() => return Ok(()),
+                Ok(Some(status)) => return Err(format!("the build process failed ({status})")),
+                Ok(None) => {}
+                Err(e) => break format!("cannot wait for the build: {e}"),
+            }
+            if job.stopping.load(Ordering::Acquire) {
+                break "build interrupted by shutdown".into();
+            }
+            let remaining = job.timeout.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                break format!("build timed out after {} seconds", job.timeout.as_secs());
+            }
+            std::thread::park_timeout(remaining.min(Duration::from_millis(100)));
+        };
+        // A child may exit between try_wait and kill. Reap in either case.
+        let kill = child.kill();
+        let wait = child.wait();
+        if let Err(e) = kill.and(wait) {
+            return Err(format!("{failure}; stopping the child: {e}"));
+        }
+        Err(failure)
     }
 }
 
-/// Make this process the OOM killer's first choice, so that a build that runs
-/// out of memory dies instead of the server. Raising the score needs no
-/// privilege. Off Linux there is nothing to do.
+/// Best-effort preference for an individual Linux OOM kill. A group kill can
+/// still take down both the parent and the child.
 pub fn prefer_oom_kill() -> io::Result<()> {
     #[cfg(target_os = "linux")]
     {
@@ -134,16 +173,15 @@ pub fn parse_rfc3339(text: &str) -> Result<SystemTime, String> {
 }
 
 /// The `osmosis_replication_timestamp` of a PBF's header block, if it has one.
-pub fn replication_timestamp(pbf: &Path) -> io::Result<Option<String>> {
-    let mut file = File::open(pbf)?;
+pub fn replication_timestamp(file: &mut File) -> io::Result<Option<String>> {
     let mut length = [0; 4];
     file.read_exact(&mut length)?;
-    let header: pbf::BlobHeader = decode(read(&mut file, u32::from_be_bytes(length), 64 << 10)?)?;
+    let header: pbf::BlobHeader = decode(read(file, u32::from_be_bytes(length), 64 << 10)?)?;
     if header.r#type != "OSMHeader" {
         return Err(invalid("the PBF does not start with a header block"));
     }
     let size = u32::try_from(header.datasize).map_err(|_| invalid("negative blob size"))?;
-    let blob: pbf::Blob = decode(read(&mut file, size, 32 << 20)?)?;
+    let blob: pbf::Blob = decode(read(file, size, 32 << 20)?)?;
     let data = match (blob.raw, blob.zlib_data) {
         (Some(raw), _) => raw,
         (None, Some(zlib)) => {
@@ -264,11 +302,14 @@ mod tests {
         for zlib in [false, true] {
             let pbf = header_only_pbf(Some(1_796_937_666), zlib);
             assert_eq!(
-                replication_timestamp(pbf.path()).unwrap().as_deref(),
+                replication_timestamp(&mut File::open(pbf.path()).unwrap())
+                    .unwrap()
+                    .as_deref(),
                 Some("2026-12-10T21:21:06Z")
             );
             assert_eq!(
-                replication_timestamp(header_only_pbf(None, zlib).path()).unwrap(),
+                replication_timestamp(&mut File::open(header_only_pbf(None, zlib).path()).unwrap())
+                    .unwrap(),
                 None
             );
         }

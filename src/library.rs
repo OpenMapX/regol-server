@@ -3,12 +3,15 @@
 
 use std::{
     fs::{self, File},
-    io::{self, Write},
-    os::unix::fs::MetadataExt,
+    io::{self, Seek, Write},
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     panic::{self, AssertUnwindSafe},
-    path::{Component, Path},
-    sync::{Arc, Mutex},
-    time::SystemTime,
+    path::Path,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, SystemTime},
 };
 
 use arc_swap::ArcSwapOption;
@@ -55,13 +58,33 @@ impl LibraryHandle {
     }
 }
 
-/// Map a GOL that this server wrote and never modifies.
+fn regular_file(path: &Path) -> io::Result<File> {
+    use rustix::fs::OFlags;
+    // Do not block opening a FIFO before the descriptor can be checked.
+    let file = File::options()
+        .read(true)
+        .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other(format!(
+            "{} is not a regular file",
+            path.display()
+        )));
+    }
+    Ok(file)
+}
+
 pub fn open_gol(path: &Path) -> Result<Gol, String> {
-    // SAFETY: GOLs in the data directory are published once by an atomic
-    // rename and are only ever unlinked, never modified or truncated.
-    let source = unsafe { MappedFile::open(path) }
-        .map_err(|e| format!("cannot map {}: {e}", path.display()))?;
-    Library::new(source).map_err(|e| format!("cannot open {}: {e}", path.display()))
+    let file = regular_file(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    map_gol(&file)
+}
+
+fn map_gol(file: &File) -> Result<Gol, String> {
+    // SAFETY: the operator gives us exclusive ownership of the data directory.
+    // Published GOLs are immutable for the lifetime of every reader.
+    let source = unsafe { MappedFile::from_immutable_file(file) }
+        .map_err(|e| format!("cannot map GOL: {e}"))?;
+    Library::new(source).map_err(|e| format!("cannot open GOL: {e}"))
 }
 
 /// The identity of the source PBF. A relink gives a new inode.
@@ -82,8 +105,11 @@ pub struct SourceId {
 
 impl SourceId {
     pub fn read(path: &Path) -> io::Result<Self> {
-        let meta = fs::metadata(path)?;
-        Ok(Self {
+        Ok(Self::from_metadata(&fs::symlink_metadata(path)?))
+    }
+
+    fn from_metadata(meta: &fs::Metadata) -> Self {
+        Self {
             dev: meta.dev(),
             ino: meta.ino(),
             size: meta.size(),
@@ -93,7 +119,7 @@ impl SourceId {
                 .saturating_add(meta.mtime_nsec()),
             replication_timestamp: String::new(),
             replication_timestamp_from_mtime: false,
-        })
+        }
     }
 
     pub fn same_file(&self, other: &Self) -> bool {
@@ -156,17 +182,21 @@ struct RecordedFile {
 }
 
 pub const STATE_FILE: &str = "state.json";
+const PREVIOUS: &str = "state.previous.json";
 
 impl Recorded {
     pub fn load(dir: &Path) -> io::Result<Self> {
-        let bytes = match fs::read(dir.join(STATE_FILE)) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(e) => return Err(e),
-        };
+        match Self::read(&dir.join(STATE_FILE)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            result => result,
+        }
+    }
+
+    fn read(path: &Path) -> io::Result<Self> {
+        let handle = regular_file(path)?;
         let invalid = |message: String| io::Error::new(io::ErrorKind::InvalidData, message);
-        let file: RecordedFile =
-            serde_json::from_slice(&bytes).map_err(|e| invalid(e.to_string()))?;
+        let file: RecordedFile = serde_json::from_reader(io::BufReader::new(handle))
+            .map_err(|e| invalid(e.to_string()))?;
         let serving = match (file.gol, file.source, file.fingerprint, file.built_at) {
             (Some(gol), Some(source), Some(fingerprint), Some(built_at)) => Some(State {
                 gol,
@@ -185,6 +215,10 @@ impl Recorded {
 
     /// Write through a temporary file, fsync it, rename it, then fsync the directory.
     pub fn store(&self, dir: &Path) -> io::Result<()> {
+        self.write(dir, STATE_FILE)
+    }
+
+    fn write(&self, dir: &Path, name: &str) -> io::Result<()> {
         let serving = self.serving.clone();
         let file = RecordedFile {
             gol: serving.as_ref().map(|state| state.gol.clone()),
@@ -193,11 +227,12 @@ impl Recorded {
             built_at: serving.map(|state| state.built_at),
             backoff: self.backoff.clone(),
         };
-        let temporary = dir.join(format!("{STATE_FILE}.tmp"));
-        let mut handle = File::create(&temporary)?;
-        handle.write_all(&serde_json::to_vec_pretty(&file).map_err(io::Error::other)?)?;
-        handle.sync_all()?;
-        fs::rename(&temporary, dir.join(STATE_FILE))?;
+        let mut temporary = tempfile::Builder::new()
+            .prefix(".regol-state-")
+            .tempfile_in(dir)?;
+        temporary.write_all(&serde_json::to_vec_pretty(&file).map_err(io::Error::other)?)?;
+        temporary.as_file().sync_all()?;
+        temporary.persist(dir.join(name)).map_err(|e| e.error)?;
         File::open(dir)?.sync_all()
     }
 }
@@ -217,13 +252,38 @@ impl State {
     }
 }
 
-/// A name in the data directory, not a path that leaves it.
-fn is_file_name(name: &str) -> bool {
-    let mut components = Path::new(name).components();
-    matches!(
-        (components.next(), components.next()),
-        (Some(Component::Normal(first)), None) if first == name
-    )
+/// Only the exact timestamp names allocated by new_gol_name can be retired.
+fn owned_gol(name: &str) -> bool {
+    let Some(stem) = name
+        .strip_prefix("osm-")
+        .and_then(|s| s.strip_suffix(".gol"))
+    else {
+        return false;
+    };
+    let stamp = match stem.split_once('-') {
+        Some((stamp, suffix))
+            if suffix
+                .parse::<u64>()
+                .is_ok_and(|n| n > 0 && n.to_string() == suffix) =>
+        {
+            stamp
+        }
+        Some(_) => return false,
+        None => stem,
+    };
+    stamp.len() == 16
+        && stamp.bytes().enumerate().all(|(i, b)| match i {
+            8 => b == b'T',
+            15 => b == b'Z',
+            _ => b.is_ascii_digit(),
+        })
+}
+
+fn open_recorded(dir: &Path, state: &State) -> Result<Gol, String> {
+    if !owned_gol(&state.gol) {
+        return Err(format!("invalid snapshot name {:?}", state.gol));
+    }
+    open_gol(&dir.join(&state.gol))
 }
 
 /// The build state shown by `/api/status`.
@@ -272,6 +332,9 @@ pub struct Lifecycle<E: Env> {
     handle: Arc<LibraryHandle>,
     progress: Arc<Progress>,
     env: E,
+    lock: File,
+    stopping: Arc<AtomicBool>,
+    recovery_error: Option<String>,
     state: Option<State>,
     pending: Option<SourceId>,
     failures: u32,
@@ -286,9 +349,21 @@ impl<E: Env> Lifecycle<E> {
         handle: Arc<LibraryHandle>,
         progress: Arc<Progress>,
         env: E,
-    ) -> Self {
-        Self {
+    ) -> io::Result<Self> {
+        use rustix::fs::OFlags;
+        fs::create_dir_all(&config.data_dir)?;
+        let lock = File::options()
+            .read(true)
+            .custom_flags((OFlags::DIRECTORY | OFlags::NOFOLLOW).bits() as i32)
+            .open(&config.data_dir)?;
+        lock.try_lock().map_err(|e| {
+            io::Error::other(format!("cannot lock {}: {e}", config.data_dir.display()))
+        })?;
+        Ok(Self {
             config,
+            lock,
+            stopping: Arc::new(AtomicBool::new(false)),
+            recovery_error: None,
             handle,
             progress,
             env,
@@ -297,76 +372,79 @@ impl<E: Env> Lifecycle<E> {
             failures: 0,
             retry_at: None,
             failed: None,
-        }
+        })
     }
 
-    /// Start the lifecycle on its own thread: serve the recorded GOL at once,
-    /// then poll the source every `REGOL_SOURCE_POLL_SECONDS`.
-    pub fn run(
-        config: Config,
-        handle: Arc<LibraryHandle>,
-        progress: Arc<Progress>,
-        env: E,
-    ) -> io::Result<std::thread::JoinHandle<()>> {
-        let interval = std::time::Duration::from_secs(config.source_poll_seconds);
-        let mut lifecycle = Self::new(config, handle, progress, env);
-        std::thread::Builder::new()
-            .name("regol-lifecycle".into())
-            .spawn(move || {
-                lifecycle.start();
-                loop {
-                    lifecycle.poll();
-                    std::thread::sleep(interval);
-                }
-            })
+    pub fn stop_flag(&self) -> Arc<AtomicBool> {
+        self.stopping.clone()
     }
 
-    /// Serve the GOL that `state.json` records, if it opens, and remove files
-    /// left behind by an interrupted build. A panic, for example on a corrupt
-    /// recorded GOL, is logged and leaves no GOL in service, so that the next
-    /// poll builds one instead of the process restarting into the same panic.
-    pub fn start(&mut self) {
-        if let Err(payload) = panic::catch_unwind(AssertUnwindSafe(|| self.start_inner())) {
-            tracing::error!(
-                "starting the GOL lifecycle panicked: {}; continuing without the recorded GOL",
-                panic_message(&*payload)
-            );
-            self.handle.clear();
-            self.state = None;
-            self.pending = None;
-            self.failures = 0;
-            self.retry_at = None;
-            self.failed = None;
-            self.progress.set(BuildState::Idle);
-        }
-    }
-
-    fn start_inner(&mut self) {
-        if let Err(e) = fs::create_dir_all(&self.config.data_dir) {
-            tracing::error!(dir = %self.config.data_dir.display(), "cannot create the data directory: {e}");
-        }
-        let recorded = Recorded::load(&self.config.data_dir).unwrap_or_else(|e| {
-            tracing::warn!("ignoring {STATE_FILE}: {e}");
-            Recorded::default()
-        });
-        match recorded.serving {
-            Some(state) if !is_file_name(&state.gol) => {
-                tracing::warn!(gol = %state.gol, "ignoring the recorded GOL: not a file name");
+    pub fn run(mut self) {
+        let interval = Duration::from_secs(self.config.source_poll_seconds);
+        self.start();
+        while !self.stopping.load(Ordering::Acquire) {
+            self.poll();
+            if !self.stopping.load(Ordering::Acquire) {
+                std::thread::park_timeout(interval);
             }
-            Some(state) => match open_gol(&self.config.data_dir.join(&state.gol)) {
-                Ok(library) => {
-                    tracing::info!(gol = %state.gol, "serving the recorded GOL");
-                    self.handle.swap(served(library, &state));
-                    self.state = Some(state);
-                }
-                Err(e) => tracing::warn!("ignoring the recorded GOL: {e}"),
-            },
-            None => {}
         }
-        if let Some(backoff) = recorded.backoff {
+    }
+
+    /// Never infer ownership or freshness from directory entries. A damaged
+    /// record without a usable fallback needs operator recovery.
+    pub fn start(&mut self) {
+        let result =
+            panic::catch_unwind(AssertUnwindSafe(|| self.start_inner())).unwrap_or_else(|p| {
+                Err(format!(
+                    "snapshot recovery panicked: {}",
+                    panic_message(&*p)
+                ))
+            });
+        if let Err(message) = result {
+            tracing::error!("{message}");
+            self.progress.set(BuildState::Failed(message.clone()));
+            self.recovery_error = Some(message);
+        }
+    }
+
+    fn start_inner(&mut self) -> Result<(), String> {
+        let dir = &self.config.data_dir;
+        let primary = Recorded::load(dir);
+        let backoff = primary.as_ref().ok().and_then(|r| r.backoff.clone());
+        let current = primary.map_err(|e| e.to_string()).and_then(|r| {
+            r.serving
+                .map(|state| open_recorded(dir, &state).map(|gol| (state, gol)))
+                .transpose()
+        });
+        let chosen = match current {
+            Ok(Some(pair)) => Some(pair),
+            result => {
+                let reason = result.err();
+                match Recorded::read(&dir.join(PREVIOUS)) {
+                    Ok(previous) => {
+                        let state = previous.serving.ok_or("empty recovery record")?;
+                        let gol = open_recorded(dir, &state)?;
+                        tracing::warn!(?reason, "recovering from {PREVIOUS}");
+                        Some((state, gol))
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::NotFound && reason.is_none() => None,
+                    Err(e) => {
+                        return Err(format!(
+                            "cannot recover {STATE_FILE} ({reason:?}) or {PREVIOUS} ({e})"
+                        ));
+                    }
+                }
+            }
+        };
+        if let Some((state, library)) = chosen {
+            tracing::info!(gol = %state.gol, "serving the recorded GOL");
+            self.handle.swap(served(library, &state));
+            self.state = Some(state);
+        }
+        if let Some(backoff) = backoff {
             self.resume_backoff(backoff);
         }
-        self.remove_unused_files();
+        Ok(())
     }
 
     /// Wait out a backoff recorded before a restart, unless the server changed.
@@ -407,6 +485,9 @@ impl<E: Env> Lifecycle<E> {
     /// One poll. A panic counts as a failed build, so that the lifecycle
     /// thread lives on and backs off.
     pub fn poll(&mut self) -> Poll {
+        if let Some(message) = &self.recovery_error {
+            return Poll::Failed(message.clone());
+        }
         let outcome = match panic::catch_unwind(AssertUnwindSafe(|| self.poll_inner())) {
             Ok(outcome) => outcome,
             Err(payload) => {
@@ -514,19 +595,8 @@ impl<E: Env> Lifecycle<E> {
         self.pending.clone_from(&source);
         self.failed.clone_from(&source);
         self.progress.set(BuildState::Failed(message.clone()));
-        self.remove_unused_files();
         if let Some(source) = source {
-            let recorded = Recorded {
-                serving: self.state.clone(),
-                backoff: Some(Backoff {
-                    failures: self.failures,
-                    retry_at: builder::rfc3339(retry_at),
-                    source,
-                    fingerprint: builder::fingerprint(),
-                    build_memory_mib: Some(self.config.build_memory_mib),
-                    message: message.clone(),
-                }),
-            };
+            let recorded = self.attempt(source, self.failures, retry_at, message.clone());
             if let Err(e) = recorded.store(&self.config.data_dir) {
                 tracing::warn!("cannot record the build backoff in {STATE_FILE}: {e}");
             }
@@ -534,10 +604,29 @@ impl<E: Env> Lifecycle<E> {
         Poll::Failed(message)
     }
 
+    fn attempt(
+        &self,
+        source: SourceId,
+        failures: u32,
+        retry_at: SystemTime,
+        message: String,
+    ) -> Recorded {
+        Recorded {
+            serving: self.state.clone(),
+            backoff: Some(Backoff {
+                failures,
+                retry_at: builder::rfc3339(retry_at),
+                source,
+                fingerprint: builder::fingerprint(),
+                build_memory_mib: Some(self.config.build_memory_mib),
+                message,
+            }),
+        }
+    }
+
     fn build(&mut self, mut source: SourceId) -> Result<(), String> {
         let dir = self.config.data_dir.clone();
-        let pbf = self.config.osm_source.clone();
-        fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+
         let required = builder::required_space(source.size);
         let free = self
             .env
@@ -549,13 +638,20 @@ impl<E: Env> Lifecycle<E> {
                 dir.display()
             ));
         }
-        let header = builder::replication_timestamp(&pbf).unwrap_or_else(|e| {
+        let mut pbf =
+            regular_file(&self.config.osm_source).map_err(|e| format!("cannot open PBF: {e}"))?;
+        let identity = SourceId::from_metadata(&pbf.metadata().map_err(|e| e.to_string())?);
+        if !identity.same_file(&source) {
+            return Err("PBF changed between poll and open".into());
+        }
+        let header = builder::replication_timestamp(&mut pbf).unwrap_or_else(|e| {
             tracing::warn!("cannot read the PBF header, using its mtime: {e}");
             None
         });
         source.replication_timestamp_from_mtime = header.is_none();
         source.replication_timestamp = header.unwrap_or_else(|| mtime(&source));
-        let gol = self.new_gol_name();
+        pbf.rewind().map_err(|e| e.to_string())?;
+        let gol = self.new_gol_name().map_err(|e| e.to_string())?;
         let path = dir.join(&gol);
         let state = State {
             gol: gol.clone(),
@@ -563,28 +659,66 @@ impl<E: Env> Lifecycle<E> {
             fingerprint: builder::fingerprint(),
             built_at: builder::rfc3339(self.env.now()),
         };
-        let library = self
-            .env
-            .build(&pbf, &path, self.config.build_memory_mib)
-            .and_then(|()| open_gol(&path))
-            .and_then(|library| smoke_test(&library).map(|()| library))
-            .and_then(|library| {
-                state
-                    .store(&dir)
-                    .map(|()| library)
-                    .map_err(|e| format!("cannot write {STATE_FILE}: {e}"))
-            })
-            .inspect_err(|_| {
-                let _ = fs::remove_file(&path);
-            })?;
+        // A whole-cgroup kill can preclude failure handling. Persist an
+        // interrupted attempt before the child can start, or refuse to spawn.
+        let failures = self.failures.saturating_add(1);
+        self.attempt(
+            state.source.clone(),
+            failures,
+            self.env.now() + builder::backoff(failures),
+            "previous build interrupted".into(),
+        )
+        .store(&dir)
+        .map_err(|e| format!("cannot record build attempt: {e}"))?;
+        self.env.build(builder::Build {
+            pbf,
+            out: &path,
+            lock: &self.lock,
+            memory_limit_mib: self.config.build_memory_mib,
+            timeout: Duration::from_secs(self.config.build_timeout_seconds),
+            stopping: &self.stopping,
+        })?;
+        let file = regular_file(&path).map_err(|e| e.to_string())?;
+        let library = map_gol(&file)?;
+        smoke_test(&library)?;
+        file.sync_all()
+            .and_then(|_| self.lock.sync_all())
+            .map_err(|e| format!("cannot sync new GOL: {e}"))?;
+
+        // Retain a whole prior generation. On first build make a second,
+        // independent manifest for the sole known-good snapshot.
+        if let Some(current) = &self.state {
+            // A live mapping can outlast the file. Do not rotate away a
+            // recoverable backup unless its successor can itself be reopened.
+            open_recorded(&dir, current)?;
+        }
+        let previous = self.state.as_ref().unwrap_or(&state);
+        let retired = Recorded::read(&dir.join(PREVIOUS))
+            .ok()
+            .and_then(|r| r.serving)
+            .filter(|old| old.gol != previous.gol && old.gol != state.gol)
+            .filter(|old| open_recorded(&dir, old).is_ok());
+        Recorded {
+            serving: Some(previous.clone()),
+            backoff: None,
+        }
+        .write(&dir, PREVIOUS)
+        .map_err(|e| format!("cannot write {PREVIOUS}: {e}"))?;
+        state
+            .store(&dir)
+            .map_err(|e| format!("cannot write {STATE_FILE}: {e}"))?;
         self.handle.swap(served(library, &state));
         self.state = Some(state);
-        self.remove_unused_files();
+        if let Some(old) = retired
+            && let Err(e) = fs::remove_file(dir.join(&old.gol))
+        {
+            tracing::warn!(gol = %old.gol, "cannot retire old generation: {e}");
+        }
         Ok(())
     }
 
     /// `osm-<yyyymmddThhmmssZ>.gol`, unique in the data directory.
-    fn new_gol_name(&self) -> String {
+    fn new_gol_name(&self) -> io::Result<String> {
         let now = time::OffsetDateTime::from(self.env.now());
         let stamp = format!(
             "{:04}{:02}{:02}T{:02}{:02}{:02}Z",
@@ -595,43 +729,18 @@ impl<E: Env> Lifecycle<E> {
             now.minute(),
             now.second()
         );
-        (0..)
-            .map(|n| match n {
+        for n in 0u64.. {
+            let name = match n {
                 0 => format!("osm-{stamp}.gol"),
                 n => format!("osm-{stamp}-{n}.gol"),
-            })
-            .find(|name| !self.config.data_dir.join(name).exists())
-            .expect("an unused name")
-    }
-
-    /// Unlink superseded GOLs and the leftovers of interrupted builds. Queries
-    /// still holding a superseded GOL keep its mapping until they finish.
-    fn remove_unused_files(&self) {
-        let current = self.state.as_ref().map(|state| state.gol.as_str());
-        let Ok(entries) = fs::read_dir(&self.config.data_dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            let path = entry.path();
-            let result = if name.starts_with(".regol-spill-") {
-                fs::remove_dir_all(&path)
-            } else if (name.starts_with("osm-")
-                && name.ends_with(".gol")
-                && Some(&*name) != current)
-                || name.starts_with(".tmp")
-                || *name == *format!("{STATE_FILE}.tmp")
-            {
-                fs::remove_file(&path)
-            } else {
-                continue;
             };
-            match result {
-                Ok(()) => tracing::info!(file = %name, "removed"),
-                Err(e) => tracing::warn!(file = %name, "cannot remove: {e}"),
+            match fs::symlink_metadata(self.config.data_dir.join(&name)) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(name),
+                Err(e) => return Err(e),
+                Ok(_) => {}
             }
         }
+        Err(io::Error::other("no available snapshot name"))
     }
 }
 
@@ -668,16 +777,26 @@ fn smoke_test(library: &Gol) -> Result<(), String> {
     let bounds = feature
         .bounds()
         .map_err(|e| format!("cannot read the GOL: {e}"))?;
+    // This fork exposes feature bounds, not snapshot bounds. Require a
+    // second, spatially indexed read of the same object even in a sparse box.
+    let reread = library
+        .feature_set()
+        .in_bounds(bounds)
+        .get(feature.id())
+        .map_err(|e| format!("cannot look up the smoke feature: {e}"))?;
+    if reread.is_none() {
+        return Err(format!("missing smoke feature {}", feature.id()));
+    }
     let [west, south] = regol_overpass::geometry::coordinates(&bounds.min);
     let [east, north] = regol_overpass::geometry::coordinates(&bounds.max);
     let (lon, lat) = ((west + east) / 2.0, (south + north) / 2.0);
     let half = 0.0005;
     let ql = format!(
         "[out:json];node({},{},{},{});out count;",
-        lat - half,
-        lon - half,
-        lat + half,
-        lon + half
+        (lat - half).max(-90.),
+        (lon - half).max(-180.),
+        (lat + half).min(90.),
+        (lon + half).min(180.)
     );
     let request = regol_overpass::compile_request(&ql, None)?;
     regol_overpass::execute_groups(library, request, &|| Ok(()))

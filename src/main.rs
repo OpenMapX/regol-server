@@ -74,7 +74,7 @@ fn build(
     out: PathBuf,
     memory_limit_mib: Option<u64>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    // If memory runs out, the kernel should kill the build, not the server.
+    // Best effort only. A cgroup kill may also take the serving process.
     if let Err(e) = builder::prefer_oom_kill() {
         tracing::warn!("cannot raise the build's OOM score: {e}");
     }
@@ -120,30 +120,38 @@ fn corpus(file: &Path, expectations: Option<PathBuf>) -> Result<(), Box<dyn std:
 async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error>> {
     let handle = Arc::new(LibraryHandle::default());
     let progress = Arc::new(Progress::default());
-    let lifecycle = Lifecycle::run(
+    let listener = tokio::net::TcpListener::bind(config.listen).await?;
+    let lifecycle = Lifecycle::new(
         config.clone(),
-        Arc::clone(&handle),
-        Arc::clone(&progress),
+        handle.clone(),
+        progress.clone(),
         SystemEnv::current()?,
     )?;
-    // The lifecycle catches a panic in each poll. Should its thread still end,
-    // exit, so that the container restarts instead of serving a stale GOL forever.
-    std::thread::Builder::new()
-        .name("regol-lifecycle-watch".into())
+    let stopping = lifecycle.stop_flag();
+    let (finished, ended) = tokio::sync::oneshot::channel::<()>();
+    let worker = std::thread::Builder::new()
+        .name("regol-lifecycle".into())
         .spawn(move || {
-            let result = lifecycle.join();
-            tracing::error!(
-                panicked = result.is_err(),
-                "the GOL lifecycle thread ended; exiting"
-            );
-            std::process::exit(70);
+            lifecycle.run();
+            drop(finished);
         })?;
     let interpreter = Interpreter::new(handle, Limits::from_config(&config));
-    let listener = tokio::net::TcpListener::bind(config.listen).await?;
     tracing::info!(listen = %config.listen, "serving");
-    axum::serve(listener, regol_server::router(interpreter, progress))
-        .with_graceful_shutdown(shutdown())
-        .await?;
+    let result = axum::serve(listener, regol_server::router(interpreter, progress))
+        .with_graceful_shutdown(async {
+            tokio::select! {
+                _ = shutdown() => (),
+                _ = ended => {
+                    tracing::error!("the GOL lifecycle thread ended; exiting");
+                    std::process::exit(70);
+                }
+            }
+        })
+        .await;
+    stopping.store(true, std::sync::atomic::Ordering::Release);
+    worker.thread().unpark();
+    worker.join().map_err(|_| "lifecycle thread panicked")?;
+    result?;
     Ok(())
 }
 

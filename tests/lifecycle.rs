@@ -1,6 +1,7 @@
 mod common;
 
 use std::{
+    fs::{self, File},
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::{
@@ -12,7 +13,7 @@ use std::{
 
 use axum::http::StatusCode;
 use regol_server::{
-    builder::{self, Env, SystemEnv},
+    builder::{self, Build, Env, SystemEnv},
     config::Config,
     interpreter::{self, Interpreter, Limits, Outcome},
     library::{BuildState, LibraryHandle, Lifecycle, Poll, Progress, Recorded, STATE_FILE, State},
@@ -28,6 +29,7 @@ struct MockEnv {
     builds: Arc<AtomicUsize>,
     fail: Arc<AtomicBool>,
     panic: Arc<AtomicBool>,
+    block_publication: Arc<AtomicBool>,
 }
 
 impl MockEnv {
@@ -40,6 +42,7 @@ impl MockEnv {
             builds: Arc::new(AtomicUsize::new(0)),
             fail: Arc::new(AtomicBool::new(false)),
             panic: Arc::new(AtomicBool::new(false)),
+            block_publication: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -61,13 +64,19 @@ impl Env for MockEnv {
         Ok(self.free.load(Ordering::SeqCst))
     }
 
-    fn build(&self, _: &Path, out: &Path, _: u64) -> Result<(), String> {
+    fn build(&self, job: Build<'_>) -> Result<(), String> {
+        let out = job.out;
         self.builds.fetch_add(1, Ordering::SeqCst);
         if self.fail.load(Ordering::SeqCst) {
             return Err("mock build failure".into());
         }
         if self.panic.load(Ordering::SeqCst) {
             panic!("mock build panic");
+        }
+        if self.block_publication.load(Ordering::SeqCst) {
+            let state = out.parent().unwrap().join(STATE_FILE);
+            fs::remove_file(&state).unwrap();
+            fs::create_dir(&state).unwrap();
         }
         std::fs::copy(common::fixture_path(), out)
             .map(|_| ())
@@ -94,6 +103,7 @@ impl Setup {
             max_concurrent_queries: 2,
             queue_wait_seconds: 15,
             build_memory_mib: 1024,
+            build_timeout_seconds: 120,
             source_poll_seconds: 300,
         };
         let setup = Self {
@@ -113,6 +123,7 @@ impl Setup {
             Arc::clone(&self.progress),
             env,
         )
+        .unwrap()
     }
 
     /// Write a new source file and rename it over the old one: a new inode, as a relink gives.
@@ -171,7 +182,7 @@ fn first_start_builds_and_serves() {
     assert!(query(&served) > 0);
     // The fixture's header has no replication timestamp, so the mtime stands in.
     assert_eq!(
-        builder::replication_timestamp(&setup.config.osm_source).unwrap(),
+        builder::replication_timestamp(&mut File::open(&setup.config.osm_source).unwrap()).unwrap(),
         None
     );
     let mtime = std::fs::metadata(&setup.config.osm_source)
@@ -224,7 +235,10 @@ fn changed_inode_triggers_rebuild_after_two_stable_polls() {
     assert_eq!(env.builds(), 2);
     let second = setup.served_gol().unwrap();
     assert_ne!(first, second);
-    assert!(!setup.gol_path(&first).exists());
+    assert!(
+        setup.gol_path(&first).exists(),
+        "retain the previous generation"
+    );
     assert_eq!(lifecycle.poll(), Poll::Unchanged);
 
     // A source that changes again between polls waits for a stable one.
@@ -234,6 +248,8 @@ fn changed_inode_triggers_rebuild_after_two_stable_polls() {
     assert_eq!(lifecycle.poll(), Poll::Pending);
     assert_eq!(lifecycle.poll(), Poll::Built);
     assert_eq!(env.builds(), 3);
+    assert!(!setup.gol_path(&first).exists());
+    assert!(setup.gol_path(&second).exists());
 }
 
 #[test]
@@ -315,8 +331,8 @@ fn failed_build_keeps_old_and_backs_off() {
     assert!(matches!(setup.progress.get(), BuildState::Failed(_)));
     assert_eq!(
         std::fs::read_dir(&setup.config.data_dir).unwrap().count(),
-        2,
-        "only the old GOL and state.json remain"
+        3,
+        "only the old GOL and both manifests remain"
     );
 
     // 5 minutes, then 10.
@@ -344,68 +360,86 @@ fn swap_keeps_inflight_queries_after_unlink() {
     setup.replace_source(b"version 2");
     assert_eq!(lifecycle.poll(), Poll::Pending);
     assert_eq!(lifecycle.poll(), Poll::Built);
+    assert!(old_path.exists());
+    setup.replace_source(b"version 3");
+    assert_eq!(lifecycle.poll(), Poll::Pending);
+    assert_eq!(lifecycle.poll(), Poll::Built);
     assert!(!old_path.exists(), "the superseded GOL was not unlinked");
     assert_ne!(setup.served_gol().unwrap(), old.gol);
 
     assert!(query(&old) > 0);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn http_no_5xx_across_swap() {
     let setup = Setup::new();
     let env = MockEnv::new();
-    let lifecycle = setup.serving(&env);
+    drop(setup.serving(&env));
     let first = setup.served_gol().unwrap();
     let router = regol_server::router(
         Interpreter::new(
             Arc::clone(&setup.handle),
-            Limits {
-                max_timeout: Duration::from_secs(60),
-                queue_wait: Duration::from_secs(15),
-                slots: 2,
-            },
+            Limits::from_config(&setup.config),
         ),
         Arc::clone(&setup.progress),
     );
-
-    let done = Arc::new(AtomicBool::new(false));
-    let client = {
-        let done = Arc::clone(&done);
-        tokio::spawn(async move {
-            let mut statuses = Vec::new();
-            while !done.load(Ordering::SeqCst) || statuses.len() < 20 {
-                statuses.push(send_status(&router).await);
-            }
-            statuses
-        })
+    let (started, building) = tokio::sync::oneshot::channel();
+    let (resume, paused) = std::sync::mpsc::channel();
+    let mut lifecycle = setup.lifecycle(Swapping {
+        gate: Mutex::new(Some((started, paused))),
+    });
+    lifecycle.start();
+    setup.replace_source(b"version 2");
+    assert_eq!(lifecycle.poll(), Poll::Pending);
+    let swap = tokio::task::spawn_blocking(move || lifecycle.poll());
+    let bound = Duration::from_secs(15);
+    tokio::time::timeout(bound, building)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(setup.progress.get(), BuildState::Building);
+    let read = || async {
+        let (status, _, bytes) =
+            tokio::time::timeout(bound, common::send(&router, common::post_form(QUERY)))
+                .await
+                .unwrap();
+        assert_eq!(status, StatusCode::OK);
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(body.get("remark").is_none());
+        body["elements"][0]["id"].as_u64().unwrap()
     };
-    let rebuilds = {
-        let source = setup.config.osm_source.clone();
-        tokio::task::spawn_blocking(move || {
-            let mut lifecycle = lifecycle;
-            for version in 2..5 {
-                let temporary = source.with_extension("new");
-                std::fs::write(&temporary, format!("version {version}")).unwrap();
-                std::fs::rename(&temporary, &source).unwrap();
-                assert_eq!(lifecycle.poll(), Poll::Pending);
-                assert_eq!(lifecycle.poll(), Poll::Built);
-            }
-        })
-    };
-    rebuilds.await.unwrap();
-    done.store(true, Ordering::SeqCst);
-    let statuses = client.await.unwrap();
-
-    assert_eq!(env.builds(), 4);
-    assert_ne!(setup.served_gol().unwrap(), first);
-    assert!(
-        statuses.iter().all(|status| *status == StatusCode::OK),
-        "{statuses:?}"
+    assert_eq!(read().await, 274813698);
+    resume.send(()).unwrap();
+    assert_eq!(
+        tokio::time::timeout(bound, swap).await.unwrap().unwrap(),
+        Poll::Built
     );
+    assert_ne!(setup.served_gol().unwrap(), first);
+    assert_eq!(read().await, 1);
 }
 
-async fn send_status(router: &axum::Router) -> StatusCode {
-    common::send(router, common::post_form(QUERY)).await.0
+type SwapGate = (
+    tokio::sync::oneshot::Sender<()>,
+    std::sync::mpsc::Receiver<()>,
+);
+struct Swapping {
+    gate: Mutex<Option<SwapGate>>,
+}
+
+impl Env for Swapping {
+    fn now(&self) -> SystemTime {
+        SystemTime::now()
+    }
+    fn free_space(&self, _: &Path) -> std::io::Result<u64> {
+        Ok(u64::MAX)
+    }
+    fn build(&self, job: Build<'_>) -> Result<(), String> {
+        let (started, paused) = self.gate.lock().unwrap().take().unwrap();
+        started.send(()).unwrap();
+        paused.recv_timeout(Duration::from_secs(15)).unwrap();
+        fs::copy(common::edges_path(), job.out).unwrap();
+        Ok(())
+    }
 }
 
 #[test]
@@ -628,6 +662,7 @@ fn recorded_gol_must_be_a_file_name() {
     let outside = setup.config.data_dir.with_file_name("outside.gol");
     std::fs::copy(common::fixture_path(), &outside).unwrap();
     let mut state = State::load(&setup.config.data_dir).unwrap().unwrap();
+    fs::remove_file(setup.gol_path("state.previous.json")).unwrap();
     state.gol = "../outside.gol".into();
     state.store(&setup.config.data_dir).unwrap();
 
@@ -640,4 +675,241 @@ fn recorded_gol_must_be_a_file_name() {
     lifecycle.start();
     assert_eq!(restarted.served_gol(), None);
     assert!(outside.exists());
+}
+
+#[test]
+fn damaged_manifest_recovers_prior_while_source_missing() {
+    let setup = Setup::new();
+    let env = MockEnv::new();
+    let mut lifecycle = setup.serving(&env);
+    let first = setup.served_gol().unwrap();
+    setup.replace_source(b"second");
+    assert_eq!(lifecycle.poll(), Poll::Pending);
+    assert_eq!(lifecycle.poll(), Poll::Built);
+    let second = setup.served_gol().unwrap();
+    drop(lifecycle);
+    setup.handle.clear();
+    fs::write(setup.gol_path(STATE_FILE), b"{").unwrap();
+    fs::remove_file(&setup.config.osm_source).unwrap();
+    let mut restarted = setup.lifecycle(env.clone());
+    restarted.start();
+    assert_eq!(restarted.poll(), Poll::SourceMissing);
+    assert_eq!(setup.served_gol(), Some(first));
+    assert!(query(&setup.handle.current().unwrap()) > 0);
+    setup.replace_source(b"replacement");
+    env.fail.store(true, Ordering::SeqCst);
+    assert_eq!(restarted.poll(), Poll::Pending);
+    assert!(matches!(restarted.poll(), Poll::Failed(_)));
+    assert!(setup.gol_path(&second).is_file());
+}
+
+#[test]
+fn ambiguous_state_and_open_errors_preserve_files() {
+    let setup = Setup::new();
+    let env = MockEnv::new();
+    drop(setup.serving(&env));
+    setup.handle.clear();
+    let gol = setup.gol_path(&State::load(&setup.config.data_dir).unwrap().unwrap().gol);
+    let state = setup.gol_path(STATE_FILE);
+    fs::remove_file(setup.gol_path("state.previous.json")).unwrap();
+    let original = fs::read(&state).unwrap();
+    fs::write(&state, b"{").unwrap();
+    let mut recovery = setup.lifecycle(env.clone());
+    recovery.start();
+    assert!(matches!(recovery.poll(), Poll::Failed(_)));
+    assert_eq!(fs::read(&state).unwrap(), b"{");
+    assert!(gol.exists());
+    drop(recovery);
+    fs::write(&state, original).unwrap();
+    let saved = setup.gol_path("osm-20260101T000000Z.gol");
+    fs::rename(&gol, &saved).unwrap();
+    fs::write(&gol, b"cannot open").unwrap();
+    let mut recovery = setup.lifecycle(env.clone());
+    recovery.start();
+    assert!(matches!(recovery.poll(), Poll::Failed(_)));
+    assert!(saved.exists() && gol.exists());
+    assert_eq!(env.builds(), 1);
+}
+
+#[test]
+fn safe_state_writes_and_no_symlink_reads() {
+    use std::os::unix::fs::symlink;
+    let setup = Setup::new();
+    let env = MockEnv::new();
+    let mut life = setup.serving(&env);
+    let gol = setup.gol_path(&setup.served_gol().unwrap());
+    let other = setup.gol_path(".tmp-unrelated");
+    fs::write(&other, b"preserve").unwrap();
+    symlink(&other, setup.gol_path("state.json.tmp")).unwrap();
+    let unknown = setup.gol_path("osm-20201201T000000Z.gol");
+    fs::copy(common::edges_path(), &unknown).unwrap();
+    setup.replace_source(b"changed");
+    assert_eq!(life.poll(), Poll::Pending);
+    assert_eq!(life.poll(), Poll::Built);
+    assert_eq!(fs::read(&other).unwrap(), b"preserve");
+    assert!(unknown.exists());
+    drop(life);
+    fs::remove_file(&gol).unwrap();
+    symlink(&unknown, &gol).unwrap();
+    assert!(regol_server::library::open_gol(&gol).is_err());
+    let state = setup.gol_path(STATE_FILE);
+    fs::remove_file(&state).unwrap();
+    symlink(setup.gol_path("state.previous.json"), &state).unwrap();
+    assert!(Recorded::load(&setup.config.data_dir).is_err());
+}
+
+#[test]
+fn exclusive_directory_lock_and_bind_first() {
+    let setup = Setup::new();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_regol-server"))
+        .env("REGOL_LISTEN", listener.local_addr().unwrap().to_string())
+        .env("REGOL_DATA_DIR", &setup.config.data_dir)
+        .arg("serve")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(!setup.config.data_dir.exists());
+    let env = MockEnv::new();
+    let first = setup.serving(&env);
+    let second = || {
+        Lifecycle::new(
+            setup.config.clone(),
+            Arc::default(),
+            Arc::default(),
+            env.clone(),
+        )
+    };
+    assert!(second().is_err());
+    drop(first);
+    assert!(second().is_ok());
+}
+
+struct Relink {
+    source: PathBuf,
+    before_open: bool,
+}
+
+impl Relink {
+    fn replace(&self) {
+        fs::rename(&self.source, self.source.with_extension("saved")).unwrap();
+        fs::copy(common::fixture_pbf(), &self.source).unwrap();
+    }
+}
+
+impl Env for Relink {
+    fn now(&self) -> SystemTime {
+        SystemTime::now()
+    }
+    fn free_space(&self, _: &Path) -> std::io::Result<u64> {
+        if self.before_open {
+            self.replace();
+        }
+        Ok(u64::MAX)
+    }
+    fn build(&self, job: Build<'_>) -> Result<(), String> {
+        assert!(!self.before_open, "must reject a different opened inode");
+        self.replace();
+        let result = SystemEnv {
+            exe: env!("CARGO_BIN_EXE_regol-server").into(),
+        }
+        .build(job);
+        fs::rename(self.source.with_extension("saved"), &self.source).unwrap();
+        result
+    }
+}
+
+#[test]
+fn child_reads_polled_inode_across_relink() {
+    for before_open in [false, true] {
+        let setup = Setup::new();
+        fs::copy(common::edges_pbf(), &setup.config.osm_source).unwrap();
+        let mut life = setup.lifecycle(Relink {
+            source: setup.config.osm_source.clone(),
+            before_open,
+        });
+        life.start();
+        if before_open {
+            assert!(
+                matches!(life.poll(), Poll::Failed(e) if e.contains("changed between poll and open"))
+            );
+            assert!(setup.handle.current().is_none());
+        } else {
+            assert_eq!(life.poll(), Poll::Built);
+            assert_eq!(life.poll(), Poll::Unchanged);
+            assert_eq!(query(&setup.handle.current().unwrap()), 1);
+        }
+    }
+}
+
+#[test]
+fn watchdog_reaps_child_and_persists_attempt() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut setup = Setup::new();
+    setup.config.build_timeout_seconds = 1;
+    let exe = setup.config.osm_source.with_extension("sh");
+    // Capture what was already durable before the child started. exec keeps its PID.
+    fs::write(
+        &exe,
+        r#"#!/bin/sh
+dir=$(dirname "$3")
+echo $$ > "$dir/pid"
+cp "$dir/state.json" "$dir/attempt"
+exec sleep 8
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut life = setup.lifecycle(SystemEnv { exe });
+    life.start();
+    let Poll::Failed(error) = life.poll() else {
+        panic!("watchdog did not stop the child")
+    };
+    assert!(error.contains("timed out"), "{error}");
+    let pid = fs::read_to_string(setup.gol_path("pid")).unwrap();
+    assert!(!Path::new("/proc").join(pid.trim()).exists());
+    let attempt: serde_json::Value =
+        serde_json::from_slice(&fs::read(setup.gol_path("attempt")).unwrap()).unwrap();
+    assert_eq!(attempt["backoff"]["failures"], 1);
+    assert_eq!(
+        Recorded::load(&setup.config.data_dir)
+            .unwrap()
+            .backoff
+            .unwrap()
+            .message,
+        error
+    );
+    drop(life);
+    let mut restart = setup.lifecycle(MockEnv::new());
+    restart.start();
+    assert_eq!(restart.poll(), Poll::BackingOff);
+}
+
+#[test]
+fn failed_manifest_publication_preserves_all_snapshots() {
+    let setup = Setup::new();
+    let env = MockEnv::new();
+    let mut lifecycle = setup.serving(&env);
+    setup.replace_source(b"B");
+    assert_eq!(lifecycle.poll(), Poll::Pending);
+    assert_eq!(lifecycle.poll(), Poll::Built);
+    let current = setup.served_gol().unwrap();
+    env.block_publication.store(true, Ordering::SeqCst);
+    setup.replace_source(b"C");
+    assert_eq!(lifecycle.poll(), Poll::Pending);
+    assert!(
+        matches!(lifecycle.poll(), Poll::Failed(message) if message.contains("cannot write state.json"))
+    );
+    assert_eq!(setup.served_gol().unwrap(), current);
+    let snapshots = fs::read_dir(&setup.config.data_dir)
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "gol"))
+        .count();
+    assert_eq!(snapshots, 3);
+    drop(lifecycle);
+    setup.handle.clear();
+    let mut restart = setup.lifecycle(env);
+    restart.start();
+    assert_eq!(setup.served_gol().unwrap(), current);
 }

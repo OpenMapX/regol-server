@@ -11,6 +11,7 @@ pub struct Config {
     pub max_timeout_seconds: u64,
     pub max_concurrent_queries: usize,
     pub queue_wait_seconds: u64,
+    pub build_timeout_seconds: u64,
     pub build_memory_mib: u64,
     pub source_poll_seconds: u64,
 }
@@ -77,6 +78,7 @@ impl Config {
                 .filter(|n| *n <= tokio::sync::Semaphore::MAX_PERMITS)
                 .ok_or_else(|| ConfigError("REGOL_MAX_CONCURRENT_QUERIES".into()))?,
             queue_wait_seconds: number("REGOL_QUEUE_WAIT_SECONDS", 15, true)?,
+            build_timeout_seconds: number("REGOL_BUILD_TIMEOUT_SECONDS", 6 * 3600, false)?,
             build_memory_mib: number("REGOL_BUILD_MEMORY_MIB", memory, false)?
                 .min(u64::MAX / (1024 * 1024)),
             source_poll_seconds: number("REGOL_SOURCE_POLL_SECONDS", 300, false)?,
@@ -110,6 +112,7 @@ mod tests {
             ),
             (180, 15, 300)
         );
+        assert_eq!(c.build_timeout_seconds, 21600);
         assert_eq!(c.osm_source.to_str(), Some("/osm/data.osm.pbf"));
     }
     #[test]
@@ -137,6 +140,7 @@ mod tests {
             "REGOL_MAX_TIMEOUT_SECONDS",
             "REGOL_MAX_CONCURRENT_QUERIES",
             "REGOL_BUILD_MEMORY_MIB",
+            "REGOL_BUILD_TIMEOUT_SECONDS",
             "REGOL_SOURCE_POLL_SECONDS",
         ] {
             assert!(config(&[(key, "0")], "max").is_err());

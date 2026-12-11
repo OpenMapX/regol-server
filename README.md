@@ -10,6 +10,10 @@ while its output modifiers, ID filter and intersected way membership changes
 await upstream review. Upstream discussion:
 <https://github.com/regol-gis/regol/issues/25>.
 
+The service has no authentication. Run it on a trusted network and restrict
+access to trusted clients. Keep the PBF mount read-only. Replace the source
+by relinking an immutable file, never by rewriting it in place.
+
 ## Commands
 
 | Command | Purpose |
@@ -77,27 +81,48 @@ one, such as an `osmium extract`, gives the file's mtime instead, which the
 | `REGOL_MAX_CONCURRENT_QUERIES` | available CPU count |
 | `REGOL_QUEUE_WAIT_SECONDS` | 15 |
 | `REGOL_BUILD_MEMORY_MIB` | 60 % of the cgroup `memory.max`; 2048 MiB if unlimited |
+| `REGOL_BUILD_TIMEOUT_SECONDS` | 21600 (6 hours) |
 | `REGOL_SOURCE_POLL_SECONDS` | 300 |
 
 The server rebuilds when no GOL is in service, when the PBF's device, inode,
 size or mtime has changed and stayed the same for two polls, or when the build
 fingerprint (server version, regol version, build options) changes. A missing
 PBF, as during a relink, changes nothing. A build needs free space of 2.5 × the
-PBF; a failed build keeps the current GOL and retries after 5 minutes, doubling
-up to 6 hours. A panic during a poll counts as a failed build. A panic while
-starting, such as on a corrupt recorded GOL, is logged and leaves no GOL in
-service, so that the next poll builds one. Should the lifecycle thread still
-end, the process exits so that the container restarts.
-The build runs as a child process with `oom_score_adj` 1000, so that the kernel
-kills the build, not the server, when memory runs out.
+PBF in addition to the current and previous snapshots. Allow extra space for
+spill files. The poll checks the identity again on the opened PBF, reads its
+header and passes that descriptor to the child via Linux /proc/self/fd/0.
+The pinned library exposes feature bounds only. The smoke check looks up a
+known typed ID again inside its bounds and runs a 0.001° count query at their
+centre. A sparse box can legitimately contain zero nodes.
 
-`state.json` in the data directory records the GOL in service and, after a
-failed build, the backoff (failures, next retry, the failed source, server
-fingerprint and build memory), so that a restart waits out the backoff instead
-of rebuilding at once. A different source file, a new server version or a
-different build memory (`REGOL_BUILD_MEMORY_MIB`, or the container's memory
-limit it derives from) resets the backoff, so that raising the memory after an
-OOM kill and restarting rebuilds at once.
+Give `REGOL_DATA_DIR` exclusively to this server on a local filesystem with
+file locks and durable rename. For bind mounts, use a private directory owned
+by the runtime user (65532 in the image), with mode 0700. The path and its
+parents must be trusted. Never modify a mapped GOL. The server binds its
+listener first and locks the directory for its lifetime. A build inherits
+that lock so even an orphaned child excludes a second writer.
+
+After syncing the new GOL, the server replaces `state.previous.json` and
+`state.json` via separate exclusive temporary files, fsyncs and renames.
+The first build writes both manifests for the same GOL. Subsequent builds
+retain the previous GOL and unlink only the older recorded generation after
+both writes succeed. Startup tries the previous manifest if the primary or
+its GOL cannot be read. An invalid record without a usable fallback stops
+rebuilds. Check the log, restore a known-good manifest and GOL together,
+then restart. Unknown GOLs and interrupted build files stay on disk. Inspect
+them offline before removing any. Never infer freshness from a filename.
+
+The server records an interrupted attempt before spawning the build. A
+failure, panic or watchdog timeout keeps the serving GOL and retries after
+5 minutes, doubling up to 6 hours. A restart honours the recorded retry time.
+A new source, build fingerprint or build memory resets the backoff. The
+watchdog and orderly shutdown kill and reap a running build. A lifecycle
+thread that terminates unexpectedly causes the server to exit.
+
+`REGOL_BUILD_MEMORY_MIB` controls when the builder spills to disk. RSS can
+exceed it. The child requests `oom_score_adj=1000` on Linux as a best-effort
+preference for individual OOM kills. An OOM can still kill the server, and
+a cgroup-wide kill can terminate both processes.
 
 ## Image
 
