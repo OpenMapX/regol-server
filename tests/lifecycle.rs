@@ -989,6 +989,61 @@ impl Drop for Process {
 }
 
 #[test]
+fn sigterm_before_http_startup_interrupts_the_first_build() {
+    use rustix::{
+        io::{ioctl_fionbio, ioctl_fionread},
+        process::{Pid, Signal, kill_process},
+    };
+    use std::{io, io::Read, process::Command};
+    const INTERRUPTED: &str = "build interrupted by shutdown";
+
+    // A full stderr pipe holds the main thread at the "serving" log before
+    // its first HTTP poll. The worker can still record the first build.
+    let (mut logs, mut stderr) = io::pipe().unwrap();
+    ioctl_fionbio(&stderr, true).unwrap();
+    let full = io::copy(&mut io::repeat(0), &mut stderr).unwrap_err();
+    assert_eq!(full.kind(), io::ErrorKind::WouldBlock);
+    ioctl_fionbio(&stderr, false).unwrap();
+    let padding = ioctl_fionread(&logs).unwrap() as usize;
+
+    let setup = Setup::new();
+    let mut server = Process(
+        Command::new(env!("CARGO_BIN_EXE_regol-server"))
+            .arg("serve")
+            .env("REGOL_LISTEN", setup.config.listen.to_string())
+            .env("REGOL_DATA_DIR", &setup.config.data_dir)
+            .env("REGOL_OSM_SOURCE", common::fixture_pbf())
+            .env("RUST_LOG", "info")
+            .stderr(stderr)
+            .spawn()
+            .unwrap(),
+    );
+    wait_until(|| setup.gol_path(STATE_FILE).is_file());
+    let lock = File::open(&setup.config.data_dir).unwrap();
+    assert!(lock.try_lock().is_err());
+    kill_process(Pid::from_child(&server.0), Signal::TERM).unwrap();
+    // The worker persists the interruption before logging it. Keep stderr
+    // full until then so the main thread cannot help process the signal.
+    wait_until(|| {
+        Recorded::load(&setup.config.data_dir)
+            .unwrap()
+            .backoff
+            .is_some_and(|backoff| backoff.message == INTERRUPTED)
+    });
+    logs.read_exact(&mut vec![0; padding]).unwrap();
+    wait_until(|| server.0.try_wait().unwrap().is_some());
+    let status = server.0.wait().unwrap();
+    assert!(status.success(), "server exited with {status}");
+
+    lock.try_lock().unwrap();
+    let recorded = Recorded::load(&setup.config.data_dir).unwrap();
+    assert!(recorded.serving.is_none());
+    assert_eq!(recorded.backoff.unwrap().message, INTERRUPTED);
+    // Only the durable backoff remains, with no staging files or generation.
+    assert_eq!(fs::read_dir(&setup.config.data_dir).unwrap().count(), 1);
+}
+
+#[test]
 fn shutdown_stops_polling_before_draining_an_unread_response() {
     use std::{
         io::{BufRead, BufReader, Write},

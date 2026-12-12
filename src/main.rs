@@ -130,7 +130,13 @@ async fn run_server(
     config: Config,
 ) -> std::io::Result<(std::thread::JoinHandle<()>, std::io::Result<()>)> {
     use std::{future::IntoFuture, time::Duration};
+    use tokio::signal::unix::{SignalKind, signal};
     const HTTP_GRACE: Duration = Duration::from_secs(3);
+
+    // Subscribe before binding or starting the lifecycle. The streams retain
+    // signals received during startup until the first poll below.
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
     let handle = Arc::new(LibraryHandle::default());
     let progress = Arc::new(Progress::default());
     let listener = tokio::net::TcpListener::bind(config.listen).await?;
@@ -148,6 +154,23 @@ async fn run_server(
             lifecycle.run();
             drop(finished);
         })?;
+    let thread = worker.thread().clone();
+    let stop_worker = move || {
+        stopping.store(true, std::sync::atomic::Ordering::Release);
+        thread.unpark();
+    };
+    // The main thread can block writing the startup log. Monitor the worker
+    // here too, so its expected exit cannot race the shutdown notification.
+    let stop_on_signal = stop_worker.clone();
+    let shutdown = tokio::spawn(async move {
+        tokio::select! {
+            _ = ended => return Err("the GOL lifecycle thread ended"),
+            _ = terminate.recv() => {},
+            _ = interrupt.recv() => {},
+        }
+        stop_on_signal();
+        Ok(())
+    });
     let interpreter = Interpreter::new(handle, Limits::from_config(&config));
     tracing::info!(listen = %config.listen, "serving");
     let (drain, draining) = tokio::sync::oneshot::channel::<()>();
@@ -158,20 +181,17 @@ async fn run_server(
         .into_future();
     tokio::pin!(server);
     let result = tokio::select! {
-        result = &mut server => Some(result),
-        _ = shutdown() => None,
-        _ = ended => {
-            tracing::error!("the GOL lifecycle thread ended; exiting");
-            std::process::exit(70);
+        result = &mut server => {
+            stop_worker();
+            result
         }
-    };
-    stopping.store(true, std::sync::atomic::Ordering::Release);
-    worker.thread().unpark();
-    let result = match result {
-        Some(result) => result,
-        None => {
-            tracing::info!("shutting down");
+        reason = shutdown => {
+            if let Err(error) = reason.unwrap_or(Err("the signal task failed")) {
+                tracing::error!("{error}; exiting");
+                std::process::exit(70);
+            }
             let _ = drain.send(());
+            tracing::info!("shutting down");
             tokio::time::timeout(HTTP_GRACE, &mut server)
                 .await
                 .unwrap_or_else(|_| {
@@ -181,15 +201,4 @@ async fn run_server(
         }
     };
     Ok((worker, result))
-}
-
-/// SIGTERM or SIGINT. As PID 1 in a container, the process has no default handlers.
-async fn shutdown() {
-    use tokio::signal::unix::{SignalKind, signal};
-    let mut terminate = signal(SignalKind::terminate()).expect("install a SIGTERM handler");
-    let mut interrupt = signal(SignalKind::interrupt()).expect("install a SIGINT handler");
-    tokio::select! {
-        _ = terminate.recv() => {}
-        _ = interrupt.recv() => {}
-    }
 }
