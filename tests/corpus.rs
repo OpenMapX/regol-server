@@ -1,6 +1,7 @@
 mod common;
 
 use std::{
+    collections::BTreeSet,
     path::{Path, PathBuf},
     process::{Command, Output},
 };
@@ -8,15 +9,11 @@ use std::{
 use serde_json::Value;
 
 fn corpus(file: &Path) -> Output {
-    corpus_with(file, &committed("corpus/expectations.json"))
-}
-
-fn corpus_with(file: &Path, expectations: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_regol-server"))
         .arg("corpus")
         .arg(file)
         .arg("--expectations")
-        .arg(expectations)
+        .arg(committed("corpus/expectations.json"))
         .env("REGOL_FIXTURE_GOL", common::fixture_path())
         .output()
         .unwrap()
@@ -78,59 +75,24 @@ fn corpus_reports_failures() {
 fn every_corpus_entry_has_an_expectation() {
     let corpus = read_json(&committed_corpus());
     let expectations = read_json(&committed("corpus/expectations.json"));
-    let ids: Vec<&str> = corpus
+    let ids: BTreeSet<_> = corpus
         .as_array()
         .unwrap()
         .iter()
         .map(|entry| entry["id"].as_str().unwrap())
         .collect();
-    let mut expected: Vec<&str> = expectations
-        .as_object()
-        .unwrap()
-        .keys()
-        .map(String::as_str)
-        .collect();
-    let mut sorted = ids.clone();
-    sorted.sort_unstable();
-    expected.sort_unstable();
-    assert_eq!(
-        sorted, expected,
-        "corpus/expectations.json must cover the corpus"
-    );
+    let expected = expectations.as_object().unwrap().keys().map(String::as_str);
+    assert_eq!(ids, expected.collect());
 }
 
 #[test]
-fn too_few_elements_fail() {
-    let mut expectations = read_json(&committed("corpus/expectations.json"));
-    let minimum = expectations["poi-category"]["minElements"]
-        .as_u64()
-        .unwrap();
-    assert!(minimum > 0);
-    expectations["poi-category"]["minElements"] = Value::from(minimum + 1);
+fn minimum_counts_apply_only_with_expectations() {
+    let entries = serde_json::json!([
+        {"id": "poi-category", "ql": "node[amenity=no_such_amenity](51.16,6.60,51.24,6.80);out;"},
+        {"id": "poi-preset", "ql": "node[amenity=fuel](51.16,6.60,51.24,6.80);out 1;"}
+    ]);
     let file = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(file.path(), serde_json::to_vec(&expectations).unwrap()).unwrap();
-
-    let output = corpus_with(&committed_corpus(), file.path());
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(!output.status.success(), "{stdout}");
-    assert_eq!(
-        failures(&output),
-        [format!(
-            "poi-category: {minimum} elements, fewer than the expected {}",
-            minimum + 1
-        )],
-        "{stdout}"
-    );
-}
-
-#[test]
-fn without_expectations_an_answer_is_enough() {
-    let empty = serde_json::json!([{
-        "id": "poi-category",
-        "ql": "[out:json];node[amenity=no_such_amenity](51.16,6.60,51.24,6.80);out;"
-    }]);
-    let file = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(file.path(), serde_json::to_vec(&empty).unwrap()).unwrap();
+    std::fs::write(file.path(), serde_json::to_vec(&entries).unwrap()).unwrap();
 
     let without = Command::new(env!("CARGO_BIN_EXE_regol-server"))
         .arg("corpus")
@@ -140,17 +102,17 @@ fn without_expectations_an_answer_is_enough() {
         .unwrap();
     let stdout = String::from_utf8_lossy(&without.stdout);
     assert!(without.status.success(), "{stdout}");
-    assert!(stdout.contains("1 of 1 corpus entries passed"), "{stdout}");
+    assert!(stdout.contains("2 of 2 corpus entries passed"), "{stdout}");
 
-    // The same entry ID with the committed expectations needs its elements.
     let with = corpus(file.path());
     assert!(!with.status.success());
+    let expectations = read_json(&committed("corpus/expectations.json"));
     assert_eq!(
         failures(&with),
-        [format!(
-            "poi-category: 0 elements, fewer than the expected {}",
-            read_json(&committed("corpus/expectations.json"))["poi-category"]["minElements"]
-        )]
+        [("poi-category", 0), ("poi-preset", 1)].map(|(id, count)| format!(
+            "{id}: {count} elements, fewer than the expected {}",
+            expectations[id]["minElements"]
+        ))
     );
 }
 

@@ -170,17 +170,15 @@ async fn not_ready_is_503_retry_after() {
 }
 
 #[tokio::test]
-async fn queue_waits_before_429() {
-    let one_slot = |wait| Limits {
-        queue_wait: Duration::from_secs(wait),
+async fn request_waits_for_a_slot_unless_queue_wait_is_zero() {
+    let (router, interpreter) = ready(Limits {
         slots: 1,
         ..limits()
-    };
-
-    // The request is admitted while the slot is busy.
-    let (router, interpreter) = ready(one_slot(2));
-    let busy = Arc::clone(interpreter.slots()).try_acquire_owned().unwrap();
-    let request = tokio::spawn(async move { send(&router, post_form(QUERY)).await });
+    });
+    let busy = interpreter.slots().try_acquire().unwrap();
+    let ql = QUERY.replace("[out:json]", "[out:json][timeout:4]");
+    let request = tokio::spawn(async move { send(&router, post_form(&ql)).await });
+    // Release on admission, while more than half the timeout remains.
     wait_for_waiters(&interpreter, 3).await;
     assert!(
         !request.is_finished(),
@@ -189,9 +187,12 @@ async fn queue_waits_before_429() {
     drop(busy);
     assert_fuel(tokio::time::timeout(BOUND, request).await.unwrap().unwrap());
 
-    // Without a queue wait, the same situation is 429.
-    let (router, interpreter) = ready(one_slot(0));
-    let _busy = Arc::clone(interpreter.slots()).try_acquire_owned().unwrap();
+    let (router, interpreter) = ready(Limits {
+        slots: 1,
+        queue_wait: Duration::ZERO,
+        ..limits()
+    });
+    let _busy = interpreter.slots().try_acquire().unwrap();
     let (status, _, _) = tokio::time::timeout(BOUND, send(&router, post_form(QUERY)))
         .await
         .unwrap();
@@ -300,22 +301,6 @@ async fn queue_wait_counts_against_the_query_timeout() {
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     // Tokio rounds timer deadlines up to the next millisecond.
     assert!((Duration::from_millis(500)..=Duration::from_millis(501)).contains(&started.elapsed()));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn slot_freed_in_the_first_half_runs_the_query() {
-    let (router, interpreter) = ready(Limits {
-        slots: 1,
-        ..limits()
-    });
-    let busy = Arc::clone(interpreter.slots()).try_acquire_owned().unwrap();
-    let ql = QUERY.replace("[out:json]", "[out:json][timeout:4]");
-    let request = tokio::spawn(async move { send(&router, post_form(&ql)).await });
-    // Release on admission, while more than half the timeout remains.
-    wait_for_waiters(&interpreter, 3).await;
-    assert!(!request.is_finished(), "the request did not wait");
-    drop(busy);
-    assert_fuel(tokio::time::timeout(BOUND, request).await.unwrap().unwrap());
 }
 
 #[tokio::test]

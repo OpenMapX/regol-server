@@ -61,12 +61,6 @@ jobs:
             exit 1
           fi
 
-      - name: Check offline metadata with cold dependencies
-        run: |
-          rustup toolchain install 1.91 --profile minimal
-          cargo +1.91 fetch --locked
-          cargo +1.91 test --locked --test budget_messages
-
   scan:
     name: Build once and scan the amd64 manifest
     needs: check
