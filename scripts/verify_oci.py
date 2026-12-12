@@ -2,6 +2,7 @@
 """Check one BuildKit release layout, including the complete attestation graph."""
 
 import argparse
+import base64
 import hashlib
 import json
 import re
@@ -28,6 +29,8 @@ def verify(layout, expected, revision, version):
         data = (layout / "blobs" / "sha256" / digest[7:]).read_bytes()
         require(len(data) == descriptor["size"], f"size mismatch for {digest}")
         require(hashlib.sha256(data).hexdigest() == digest[7:], f"hash mismatch for {digest}")
+        if "data" in descriptor:
+            require(base64.b64decode(descriptor["data"], validate=True) == data, "inline data")
         return data
 
     def manifest(descriptor, kind=MANIFEST):
@@ -59,17 +62,30 @@ def verify(layout, expected, revision, version):
     require(annotations["vnd.docker.reference.type"] == "attestation-manifest", "attestation type")
     require(annotations["vnd.docker.reference.digest"] == runtime["digest"], "attestation link")
     evidence = manifest(attest)
-    if "subject" in evidence:
-        require(evidence["subject"]["digest"] == runtime["digest"], "manifest subject")
-    blob(evidence["config"], CONFIG)
+    # BuildKit's OCI artifact form binds the whole attestation manifest to the
+    # image. Its individual in-toto subjects can then be empty. Legacy image
+    # attestations must carry the image digest in each statement.
+    artifact = "artifactType" in evidence
+    if artifact or "subject" in evidence:
+        subject = evidence.get("subject", {})
+        require(all(subject.get(k) == runtime[k] for k in ("mediaType", "digest", "size")),
+                "manifest subject")
+    if artifact:
+        require(evidence["artifactType"] == "application/vnd.docker.attestation.manifest.v1+json",
+                "attestation artifact type")
+        require(blob(evidence["config"], "application/vnd.oci.empty.v1+json") == b"{}",
+                "attestation config")
+    else:
+        blob(evidence["config"], CONFIG)
     found = set()
     for layer in evidence["layers"]:
         statement = json.loads(blob(layer, "application/vnd.in-toto+json"))
         predicate = statement["predicateType"]
         require(statement.get("predicate"), "empty predicate")
         require(layer["annotations"]["in-toto.io/predicate-type"] == predicate, "predicate mismatch")
-        require(statement["subject"] and all(
-            item["digest"]["sha256"] == runtime["digest"][7:] for item in statement["subject"]
+        subjects = statement["subject"]
+        require(isinstance(subjects, list) and (subjects or artifact) and all(
+            item["digest"]["sha256"] == runtime["digest"][7:] for item in subjects
         ), "statement subject")
         if predicate in ("https://slsa.dev/provenance/v0.2", "https://slsa.dev/provenance/v1"):
             found.add("provenance")
