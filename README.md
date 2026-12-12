@@ -5,10 +5,12 @@ GOL files. It answers the Overpass QL subset that OpenMapX uses; other QL gets
 an Overpass-style static error. It builds its GOL from one OSM PBF and swaps in
 a new one without downtime when the PBF changes.
 
-This repository pins the OpenMapX regol fork (`openmapx-integration` branch)
-while its output modifiers, ID filter and intersected way membership changes
-await upstream review. Upstream discussion:
-<https://github.com/regol-gis/regol/issues/25>.
+This repository pins the OpenMapX regol fork at
+[`f9bb7525`](https://github.com/OpenMapX/regol/commit/f9bb75253fffc8a6acc31ca52c82c36023a05f3b)
+on `openmapx-integration` for output modifiers, ID filters and intersected
+way membership. ID filters respect the global bounding box. The engine
+rejects ID zero and explicit geometry flags on count output. See the
+[upstream discussion](https://github.com/regol-gis/regol/issues/25).
 
 The service has no authentication. Run it on a trusted network and restrict
 access to trusted clients. Keep the PBF mount read-only. Replace the source

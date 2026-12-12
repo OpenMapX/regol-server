@@ -34,8 +34,8 @@ tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 
 [patch.crates-io]
-regol = { git = "https://github.com/OpenMapX/regol", rev = "61a9244e319efb4f7f63ee4a787f729cacc50629" }
-regol-overpass = { git = "https://github.com/OpenMapX/regol", rev = "61a9244e319efb4f7f63ee4a787f729cacc50629" }
+regol = { git = "https://github.com/OpenMapX/regol", rev = "f9bb75253fffc8a6acc31ca52c82c36023a05f3b" }
+regol-overpass = { git = "https://github.com/OpenMapX/regol", rev = "f9bb75253fffc8a6acc31ca52c82c36023a05f3b" }
 
 [profile.release]
 lto = "thin"
