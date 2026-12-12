@@ -136,9 +136,15 @@ failure, panic or watchdog timeout keeps the serving GOL and retries after
 5 minutes, doubling up to 6 hours. A restart honours the recorded retry time.
 A new source, build fingerprint or build memory resets the backoff. The
 watchdog and orderly shutdown kill and reap a running build. SIGTERM and
-SIGINT stop polling immediately and interrupt the builder before a new
-publication can begin. HTTP connections get up to three seconds to drain,
-then the server drops them and joins the lifecycle thread. A lifecycle
+SIGINT stop polling and interrupt the builder. The final shutdown check
+runs after syncing the new GOL, immediately before creating its hard link.
+A shutdown observed by that check leaves the old generation in service.
+Once the check passes, publication runs to completion through the hard
+link, directory sync, both manifest writes and the in-memory swap.
+
+HTTP connections get up to three seconds to drain. The server then drops
+remaining connections and joins the lifecycle thread before exiting.
+The HTTP deadline does not cut short a file sync or publication. A lifecycle
 thread that terminates unexpectedly causes the server to exit.
 
 `REGOL_BUILD_MEMORY_MIB` controls when the builder spills to disk. RSS can

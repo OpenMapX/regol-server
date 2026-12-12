@@ -660,7 +660,7 @@ impl<E: Env> Lifecycle<E> {
         pbf.rewind().map_err(|e| e.to_string())?;
         let gol = self.new_gol_name().map_err(|e| e.to_string())?;
         let state = State {
-            gol: gol.clone(),
+            gol,
             source,
             fingerprint: builder::fingerprint(),
             built_at: builder::rfc3339(self.env.now()),
@@ -698,8 +698,6 @@ impl<E: Env> Lifecycle<E> {
         let file = regular_file(&path).map_err(|e| e.to_string())?;
         let library = map_gol(&file)?;
         smoke_test(&library)?;
-        file.sync_all()
-            .map_err(|e| format!("cannot sync new GOL: {e}"))?;
 
         // Retain a whole prior generation. On first build make a second,
         // independent manifest for the sole known-good snapshot.
@@ -715,19 +713,37 @@ impl<E: Env> Lifecycle<E> {
             .filter(|old| old.gol != previous.gol && old.gol != state.gol)
             .filter(|old| open_recorded(&dir, old).is_ok());
         self.check_running()?;
+        self.env
+            .sync_gol(&file)
+            .map_err(|e| format!("cannot sync new GOL: {e}"))?;
+        // Point of no return: the final stop check includes shutdown during
+        // sync. Once it passes, shutdown joins us through the entire commit.
+        self.check_running()?;
+        self.commit_publication(&path, library, state, retired)
+    }
+
+    fn commit_publication(
+        &mut self,
+        path: &Path,
+        library: Gol,
+        state: State,
+        retired: Option<State>,
+    ) -> Result<(), String> {
+        let dir = &self.config.data_dir;
+        let previous = self.state.as_ref().unwrap_or(&state);
         // Never overwrite an existing generation. From this point a failed
         // manifest update can be ambiguous, so preserve the published link.
-        fs::hard_link(&path, dir.join(&gol))
+        fs::hard_link(path, dir.join(&state.gol))
             .and_then(|_| self.lock.sync_all())
             .map_err(|e| format!("cannot publish new GOL: {e}"))?;
         Recorded {
             serving: Some(previous.clone()),
             backoff: None,
         }
-        .write(&dir, PREVIOUS)
+        .write(dir, PREVIOUS)
         .map_err(|e| format!("cannot write {PREVIOUS}: {e}"))?;
         state
-            .store(&dir)
+            .store(dir)
             .map_err(|e| format!("cannot write {STATE_FILE}: {e}"))?;
         self.handle.swap(served(library, &state));
         self.state = Some(state);

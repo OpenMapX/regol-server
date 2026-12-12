@@ -5,7 +5,7 @@ use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, SystemTime},
@@ -30,6 +30,7 @@ struct MockEnv {
     fail: Arc<AtomicBool>,
     panic: Arc<AtomicBool>,
     block_publication: Arc<AtomicBool>,
+    stop_on_sync: Arc<OnceLock<Arc<AtomicBool>>>,
     fixture: Option<PathBuf>,
 }
 
@@ -44,6 +45,7 @@ impl MockEnv {
             fail: Arc::new(AtomicBool::new(false)),
             panic: Arc::new(AtomicBool::new(false)),
             block_publication: Arc::new(AtomicBool::new(false)),
+            stop_on_sync: Arc::default(),
             fixture: None,
         }
     }
@@ -64,6 +66,14 @@ impl Env for MockEnv {
 
     fn free_space(&self, _: &Path) -> std::io::Result<u64> {
         Ok(self.free.load(Ordering::SeqCst))
+    }
+
+    fn sync_gol(&self, file: &File) -> std::io::Result<()> {
+        file.sync_all()?;
+        if let Some(stop) = self.stop_on_sync.get() {
+            stop.store(true, Ordering::Release);
+        }
+        Ok(())
     }
 
     fn build(&self, job: Build<'_>) -> Result<(), String> {
@@ -910,6 +920,27 @@ exec sleep 8
     let mut restart = setup.lifecycle(MockEnv::new());
     restart.start();
     assert_eq!(restart.poll(), Poll::BackingOff);
+}
+
+#[test]
+fn shutdown_during_gol_sync_keeps_the_serving_generation() {
+    let setup = Setup::new();
+    let env = MockEnv::new();
+    let mut lifecycle = setup.serving(&env);
+    let current = setup.served_gol().unwrap();
+    setup.replace_source(b"B");
+    lifecycle.poll();
+    env.stop_on_sync.set(lifecycle.stop_flag()).unwrap();
+    let result = lifecycle.poll();
+    let recorded = State::load(&setup.config.data_dir).unwrap().unwrap();
+    assert_eq!(
+        (result, setup.served_gol(), recorded.gol),
+        (
+            Poll::Failed("build interrupted by shutdown".into()),
+            Some(current.clone()),
+            current
+        )
+    );
 }
 
 #[test]

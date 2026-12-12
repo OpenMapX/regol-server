@@ -61,6 +61,9 @@ pub trait Env: Send + 'static {
     /// Bytes available to an unprivileged process in `dir`.
     fn free_space(&self, dir: &Path) -> io::Result<u64>;
     fn build(&self, job: Build<'_>) -> Result<(), String>;
+    fn sync_gol(&self, file: &File) -> io::Result<()> {
+        file.sync_all()
+    }
 }
 
 /// The input is already open and has passed the poll identity check.
