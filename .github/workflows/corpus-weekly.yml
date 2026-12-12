@@ -17,7 +17,6 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
-      issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -40,31 +39,26 @@ jobs:
           cache-from: type=gha
 
       - name: Run the corpus
-        id: corpus
         run: |
-          set +e
           docker run --rm -i regol-server:corpus corpus /dev/stdin \
-            --expectations /usr/share/regol/corpus-expectations.json \
-            < openmapx-corpus.json > corpus.out 2>&1
-          status=$?
-          cat corpus.out
-          {
-            echo "The OpenMapX query corpus on \`main\` does not run on regol-server, or an entry returned fewer elements than \`corpus/expectations.json\` expects."
-            echo
-            echo "Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-            echo
-            echo '```'
-            cat corpus.out
-            echo '```'
-          } > issue.md
-          exit "$status"
+            --expectations /usr/share/regol/corpus-expectations.json < openmapx-corpus.json
 
+  report:
+    needs: corpus
+    if: failure() && needs.corpus.result == 'failure'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
       - name: Open or update an issue
-        if: failure() && steps.corpus.outcome == 'failure'
         env:
           GH_TOKEN: ${{ github.token }}
           TITLE: The OpenMapX query corpus fails on regol-server
         run: |
+          export GH_REPO="$GITHUB_REPOSITORY"
+          echo "The weekly corpus job failed during acquisition, image build or query validation." > issue.md
+          echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" >> issue.md
           number=$(gh issue list --state open --search "in:title \"$TITLE\"" --json number,title \
             --jq ".[] | select(.title == env.TITLE) | .number" | head -n 1)
           if [ -n "$number" ]; then

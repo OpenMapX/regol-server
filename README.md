@@ -148,8 +148,10 @@ docker run --rm -v /path/to/extract-dir:/osm:ro -v regol-data:/var/lib/regol \
 
 ## Development
 
-Use Rust 1.91: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
-`cargo test`, `cargo deny check`. Low-memory machines should set
+Use Rust 1.91 and start with `cargo fetch --locked`. The budget tests use
+offline metadata for every platform. Run `cargo fmt --check`,
+`cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`
+and `cargo deny check`. Low-memory machines should set
 `CARGO_BUILD_JOBS=1`, and `docker build --build-arg BUILD_JOBS=1`.
 
 `tests/fixtures/area.osm.pbf` covers Kaarst, Neuss and western Düsseldorf (see
@@ -196,32 +198,34 @@ rebuilt.
 
 ## Workflows
 
-- `ci.yml`: the pin check, fmt, clippy, tests, cargo-deny, and an image build
-  with a size check.
-- `release.yml` (tags `v*`), in four jobs, each with only the permissions it
-  needs:
-  - `check` (`contents: read`, `actions: read`) refuses a tag that does not
-    match `Cargo.toml`, or whose commit is not on `main` with a successful
-    `ci.yml` run from a push to `main`. Tag a commit that was the head of a push
-    to `main`, after its CI has passed;
-  - `scan` (`contents: read`) builds the image locally and gates it on fixable
-    HIGH and CRITICAL Trivy findings, so nothing reaches the registry before
-    the scan passes, and records the scanned layers;
-  - `push` (`packages: write`) rebuilds the image from the scanned build's
-    cache, pushes it by digest with SBOM and provenance, checks that the pushed
-    layers are the scanned ones, tags `ghcr.io/openmapx/regol-server:<version>`
-    and checks that the tag resolves to the pushed digest. When the layers
-    differ, the job fails and leaves the pushed image untagged in GHCR; delete
-    that untagged version in the package settings;
-  - `release` (`contents: write`) writes the digest to the release.
-  - GHCR creates the package private. After the first release, a maintainer
-    must make it public by hand in the package settings.
+- `ci.yml` checks pins and the OCI verifier, fetches locked dependencies
+  from a cold dependency cache, runs fmt, clippy, tests and cargo-deny, and
+  builds the image. Its 80 MB limit means strictly fewer than 80,000,000
+  bytes in the uncompressed root filesystem tar from `docker export` of
+  a newly created container. This includes tar headers and padding.
+- `release.yml` runs on version tags. Protect release tags and workflow
+  changes and restrict package writes to approved publishers. Verify public
+  pull access to the GHCR package before pinning the first release.
+  - The check job requires a tag matching Cargo.toml, main ancestry and a
+    successful main push CI run for that commit. It also checks the budget
+    tests with a fresh locked fetch.
+  - The read-only scan job builds one linux/amd64 OCI archive with BuildKit
+    SBOM and provenance. It verifies the index, runtime config including
+    nonroot user, layers and in-toto subjects, then scans just that platform
+    manifest with Trivy for fixable HIGH and CRITICAL vulnerabilities. Only
+    a passing archive can be handed to the publisher.
+  - Only the publisher can write packages. It checks the archive checksum
+    and index digest supplied by the scan job, revalidates the graph and
+    copies it by digest with Skopeo. It downloads the graph again and
+    verifies it before assigning the version tag, then checks the tag digest.
+  - Only the release notes job can write repository contents.
 - `equivalence.yml` (weekly and on dispatch): runs the corpus on Overpass and
   regol-server, both loaded from the fixture extract, and compares the elements
   with `scripts/equivalence.py`. Every allowed difference is listed with its
   reason in `equivalence-allowlist.json`.
 - `corpus-weekly.yml` (weekly and on dispatch): runs the corpus from OpenMapX
-  `main` and opens an issue when it fails.
+  `main` with read access. Only the separate reporting job can create or
+  update the issue after a fetch, build or validation failure.
 
 Renovate updates the Rust crates, the pinned actions and images, and, through
 regex managers, cargo-auditable and cargo-about in the `Dockerfile`, cargo-deny

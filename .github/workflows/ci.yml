@@ -27,6 +27,7 @@ jobs:
           persist-credentials: false
       # cargo-deny's allow-git ignores `?rev=`; this asserts the locked revision.
       - run: python3 scripts/check-pins.py
+      - run: python3 scripts/test_verify_oci.py
 
   rust:
     name: fmt, clippy, test and deny
@@ -44,14 +45,13 @@ jobs:
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-deny@0.21.0
-      - name: Cache cargo
+      # Deliberately keep the dependency cache cold for the offline metadata tests.
+      - name: Cache build outputs only
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: cargo-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
+          path: target
+          key: target-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo fetch --locked
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
@@ -77,8 +77,10 @@ jobs:
           cache-to: type=gha,mode=max
       - name: Check the image size
         run: |
-          size=$(docker image inspect regol-server:ci --format '{{.Size}}')
-          echo "Image size: $((size / 1000000)) MB"
+          container=$(docker create regol-server:ci)
+          trap 'docker rm "$container" >/dev/null' EXIT
+          size=$(docker export "$container" | wc -c)
+          echo "Uncompressed root filesystem tar is $size bytes"
           test "$size" -lt 80000000
       - name: Answer the version and a fixture query
         run: |
