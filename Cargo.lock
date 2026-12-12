@@ -972,6 +972,7 @@ dependencies = [
  "axum",
  "clap",
  "flate2",
+ "futures-util",
  "http-body-util",
  "prost",
  "rayon",

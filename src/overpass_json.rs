@@ -322,7 +322,7 @@ fn type_name(kind: FeatureType) -> &'static str {
 }
 
 fn json<W: Write, T: serde::Serialize + ?Sized>(out: &mut W, value: &T) -> io::Result<()> {
-    serde_json::to_writer(out, value).map_err(io::Error::other)
+    serde_json::to_writer(out, value).map_err(io::Error::from)
 }
 
 /// Keep the regol error inside the I/O error so callers can classify it.

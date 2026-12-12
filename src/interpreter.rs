@@ -14,15 +14,15 @@ use std::{
 use axum::{
     Router,
     body::Bytes,
-    extract::{DefaultBodyLimit, Query, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    extract::{DefaultBodyLimit, FromRequest, Query, State},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
 };
 use regol::{Feature, Geometry, source::Source};
 use regol_overpass::{
-    Counts, ExecutedGroup, FeatureStatus, GroupData, OutputGroup, OutputSink, Request,
-    compile_request, execute_stream_parallel,
+    Counts, ExecutedGroup, FeatureStatus, GroupData, OutputGroup, OutputOrder, OutputSink, Request,
+    execute_stream_parallel,
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
@@ -34,6 +34,9 @@ use crate::{
 
 /// Overpass's default `[timeout:…]`.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(180);
+/// Retained feature handles across all outputs, including implicit and repeated ones.
+pub const MAX_OUTPUT_FEATURES: usize = 250_000;
+const OUTPUT_LIMIT: &str = "cumulative output feature limit reached";
 /// The largest response body, matching the OpenMapX client's cap.
 pub const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 /// The largest request body.
@@ -148,14 +151,26 @@ impl Drop for CancelOnDrop {
 
 /// Compile QL, turning regol's `Line N: …` into Overpass's `line N: static error: …`.
 pub fn compile(ql: &str) -> Result<Request, String> {
-    compile_request(ql, None).map_err(|message| {
+    let mut plan = regol_overpass::compiler::compile(ql, None).map_err(|message| {
         let (line, text) = message
             .strip_prefix("Line ")
             .and_then(|rest| rest.split_once(": "))
             .filter(|(line, _)| line.parse::<u32>().is_ok())
             .unwrap_or(("1", message.as_str()));
         format!("line {line}: static error: {text}")
-    })
+    })?;
+    // The pinned Request has private fields. Normalize only the compiler's
+    // output statements, before deserializing and truncating the typed plan.
+    if let Some(outputs) = plan.get_mut("outputs").and_then(|v| v.as_array_mut()) {
+        for output in outputs {
+            if let Some(order) = output.get_mut("order")
+                && *order == serde_json::json!(OutputOrder::Qt)
+            {
+                *order = serde_json::json!(OutputOrder::Asc);
+            }
+        }
+    }
+    serde_json::from_value(plan).map_err(|e| format!("line 1: static error: {e}"))
 }
 
 pub fn timeout_remark(timeout: Duration) -> String {
@@ -201,27 +216,41 @@ pub fn run(
             Ok(())
         }
     };
-    let mut groups = Groups(Vec::new());
-    if let Err(message) =
-        execute_stream_parallel(&served.library, request, &mut groups, &check, pool, &|_| {})
-    {
-        return if deadline.is_cancelled() {
-            Outcome::Cancelled
-        } else if expired.load(Ordering::Relaxed) {
-            remark(timeout_remark(deadline.timeout()))
-        } else if is_budget_error(&message) {
-            remark(budget_remark(&message))
-        } else {
-            Outcome::Refused(format!("line 1: runtime error: {message}"))
-        };
+    let mut groups = Groups {
+        output: Vec::new(),
+        remaining: MAX_OUTPUT_FEATURES,
+    };
+    match execute_stream_parallel(&served.library, request, &mut groups, &check, pool, &|_| {}) {
+        // An omitted outside-extract member has no record in the GOL and
+        // does not increment these counters. They indicate unusable in-GOL
+        // geometry, which can change the spatial selection itself.
+        Ok(stats) if stats.skipped_geometries != 0 || stats.skipped_references != 0 => {
+            return Outcome::Refused(format!(
+                "line 1: runtime error: incomplete selection ({} skipped geometries, {} skipped references)",
+                stats.skipped_geometries, stats.skipped_references
+            ));
+        }
+        Ok(_) => {}
+        Err(message) => {
+            return if deadline.is_cancelled() {
+                Outcome::Cancelled
+            } else if expired.load(Ordering::Relaxed) {
+                remark(timeout_remark(deadline.timeout()))
+            } else if message == OUTPUT_LIMIT || is_budget_error(&message) {
+                remark(budget_remark(&message))
+            } else {
+                Outcome::Refused(format!("line 1: runtime error: {message}"))
+            };
+        }
     }
 
     let mut out = Capped {
         body: Vec::new(),
         deadline,
         writes: 0,
+        limit: MAX_RESPONSE_BYTES,
     };
-    match overpass_json::write_response(&mut out, &meta, groups.0) {
+    match out.serialize(&meta, groups.output) {
         Ok(()) => Outcome::Elements(out.body),
         Err(error) => match classify(&error) {
             Failure::Cancelled => Outcome::Cancelled,
@@ -324,20 +353,37 @@ struct Capped<'d> {
     body: Vec<u8>,
     deadline: &'d Deadline,
     writes: u32,
+    limit: usize,
+}
+
+impl Capped<'_> {
+    fn serialize<S: Source>(
+        &mut self,
+        meta: &ResponseMeta,
+        groups: Vec<ExecutedGroup<'_, S>>,
+    ) -> io::Result<()> {
+        overpass_json::write_response(self, meta, groups)?;
+        self.check()
+    }
+
+    fn check(&self) -> io::Result<()> {
+        if self.deadline.is_cancelled() {
+            return Err(io::Error::other(Cancelled));
+        }
+        if self.deadline.is_expired() {
+            return Err(io::Error::other(TimedOut));
+        }
+        Ok(())
+    }
 }
 
 impl Write for Capped<'_> {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
         self.writes = self.writes.wrapping_add(1);
         if self.writes.is_multiple_of(1024) {
-            if self.deadline.is_cancelled() {
-                return Err(io::Error::other(Cancelled));
-            }
-            if self.deadline.is_expired() {
-                return Err(io::Error::other(TimedOut));
-            }
+            self.check()?;
         }
-        if self.body.len() + data.len() > MAX_RESPONSE_BYTES {
+        if self.body.len() + data.len() > self.limit {
             return Err(io::Error::other(TooLarge));
         }
         self.body.extend_from_slice(data);
@@ -350,7 +396,10 @@ impl Write for Capped<'_> {
 }
 
 /// Collects output groups, like regol-overpass's `execute_groups`, from the parallel executor.
-struct Groups<'a, S: Source>(Vec<ExecutedGroup<'a, S>>);
+struct Groups<'a, S: Source> {
+    output: Vec<ExecutedGroup<'a, S>>,
+    remaining: usize,
+}
 
 impl<'a, S: Source> OutputSink<'a, S> for Groups<'a, S> {
     type Prepared = ();
@@ -361,7 +410,7 @@ impl<'a, S: Source> OutputSink<'a, S> for Groups<'a, S> {
         group: OutputGroup<'_>,
         counts: Option<Counts>,
     ) -> Result<ControlFlow<()>, String> {
-        self.0.push(ExecutedGroup {
+        self.output.push(ExecutedGroup {
             name: group.name.into(),
             mode: group.mode,
             explicit_mode: group.explicit_mode,
@@ -380,8 +429,16 @@ impl<'a, S: Source> OutputSink<'a, S> for Groups<'a, S> {
         _: Option<Geometry>,
         _: Option<()>,
     ) -> Result<FeatureStatus, String> {
-        match self.0.get_mut(group.index).map(|group| &mut group.data) {
+        match self
+            .output
+            .get_mut(group.index)
+            .map(|group| &mut group.data)
+        {
             Some(GroupData::Features(features)) => {
+                if self.remaining == 0 {
+                    return Err(OUTPUT_LIMIT.into());
+                }
+                self.remaining -= 1;
                 features.push(feature);
                 Ok(FeatureStatus::Accepted)
             }
@@ -398,6 +455,8 @@ pub struct Interpreter {
     slots: Arc<Semaphore>,
     /// Admission: requests that compile or wait for a slot.
     waiting: Arc<Semaphore>,
+    uploads: Arc<Semaphore>,
+    responses: Arc<Semaphore>,
     pool: Arc<rayon::ThreadPool>,
 }
 
@@ -412,6 +471,10 @@ impl Interpreter {
         Self {
             slots: Arc::new(Semaphore::new(limits.slots)),
             waiting: Arc::new(Semaphore::new(limits.waiters())),
+            uploads: Arc::new(Semaphore::new(limits.waiters())),
+            responses: Arc::new(Semaphore::new(
+                limits.slots.saturating_mul(2).min(Semaphore::MAX_PERMITS),
+            )),
             handle,
             limits,
             pool: Arc::new(pool),
@@ -427,15 +490,18 @@ impl Interpreter {
         &self.slots
     }
 
+    pub fn available_waiters(&self) -> usize {
+        self.waiting.available_permits()
+    }
+
     pub fn routes(self) -> Router {
         Router::new()
-            .route("/api/interpreter", get(get_query).post(post_query))
+            .route("/api/interpreter", get(query_route).post(query_route))
             .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
             .with_state(self)
     }
 
-    async fn answer(&self, ql: String) -> Response {
-        let arrived = Instant::now();
+    async fn answer(&self, ql: String, arrived: Instant, saturated: bool) -> Response {
         if self.handle.current().is_none() {
             return not_ready();
         }
@@ -443,6 +509,7 @@ impl Interpreter {
         let Ok(admitted) = Arc::clone(&self.waiting).try_acquire_owned() else {
             return busy();
         };
+        let saturated = saturated || self.slots.available_permits() == 0;
         // The compilation holds the admission permit until it ends, even when
         // the client goes away and this future is dropped.
         let (admitted, compiled) = match tokio::task::spawn_blocking(move || {
@@ -462,31 +529,43 @@ impl Interpreter {
         // The query's time runs from the request's arrival, so that the queue
         // wait and the execution together stay within its timeout.
         let deadline = Deadline::new(arrived, timeout);
-        let permit = match Arc::clone(&self.slots).try_acquire_owned() {
-            Ok(permit) => permit,
-            // Like Overpass's dispatcher, wait for a slot, but only while at
-            // least half the query's timeout would remain. A query that starts
-            // later would likely end in the timeout remark, which ends the
-            // client's chain; a 429 lets it move on.
-            Err(_) => {
-                let half = timeout / 2;
-                let wait = self
-                    .limits
-                    .queue_wait
-                    .min(half)
-                    .saturating_sub(arrived.elapsed());
-                match tokio::time::timeout(wait, Arc::clone(&self.slots).acquire_owned()).await {
-                    Ok(Ok(permit)) if arrived.elapsed() <= half => permit,
-                    _ => return busy(),
-                }
-            }
+        let Some(permit) = self.acquire_slot(arrived, timeout, saturated).await else {
+            return busy();
+        };
+        // Reserve storage before execution. The permit follows the actual
+        // bytes through the response body and hyper's write buffers.
+        let Ok(buffer) = self.responses.clone().try_acquire_owned() else {
+            return busy();
         };
         drop(admitted);
         // A swap may have happened while the request waited.
         let Some(served) = self.handle.current() else {
             return not_ready();
         };
-        respond(execute(served, request, deadline, Arc::clone(&self.pool), permit).await)
+        let outcome = execute(served, request, deadline, Arc::clone(&self.pool), permit).await;
+        response(outcome, Some(buffer))
+    }
+
+    async fn acquire_slot(
+        &self,
+        arrived: Instant,
+        timeout: Duration,
+        saturated: bool,
+    ) -> Option<OwnedSemaphorePermit> {
+        let cutoff = self.limits.queue_wait.min(timeout / 2);
+        let permit = match self.slots.clone().try_acquire_owned() {
+            Ok(permit) if !saturated => return Some(permit),
+            Ok(permit) => permit,
+            Err(_) => {
+                let remaining = cutoff.checked_sub(arrived.elapsed())?;
+                tokio::time::timeout(remaining, self.slots.clone().acquire_owned())
+                    .await
+                    .ok()?
+                    .ok()?
+            }
+        };
+        // Even a ready acquire can be polled after its timer becomes ready.
+        (arrived.elapsed() < cutoff).then_some(permit)
     }
 }
 
@@ -513,9 +592,28 @@ pub async fn execute(
 
 /// The HTTP answer for an outcome.
 pub fn respond(outcome: Outcome) -> Response {
+    response(outcome, None)
+}
+
+struct BufferedBody {
+    bytes: Vec<u8>,
+    _permit: Option<OwnedSemaphorePermit>,
+}
+
+impl AsRef<[u8]> for BufferedBody {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+fn response(outcome: Outcome, permit: Option<OwnedSemaphorePermit>) -> Response {
     match outcome {
         Outcome::Elements(body) | Outcome::Remark { body, .. } => {
-            ([(header::CONTENT_TYPE, "application/json")], body).into_response()
+            let bytes = Bytes::from_owner(BufferedBody {
+                bytes: body,
+                _permit: permit,
+            });
+            ([(header::CONTENT_TYPE, "application/json")], bytes).into_response()
         }
         Outcome::Refused(message) => error_page(StatusCode::BAD_REQUEST, &message),
         Outcome::Failed(message) => {
@@ -538,26 +636,50 @@ struct DataParam {
     data: String,
 }
 
-async fn get_query(
+/// Timestamp the request before decoding the query string or collecting a POST.
+async fn query_route(
     State(interpreter): State<Interpreter>,
-    Query(param): Query<DataParam>,
+    request: axum::extract::Request,
 ) -> Response {
-    interpreter.answer(param.data).await
-}
-
-/// A form `data=` field, or, like Overpass, the QL as the raw body.
-async fn post_query(
-    State(interpreter): State<Interpreter>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    match query_from_body(&headers, &body) {
-        Some(ql) => interpreter.answer(ql).await,
-        None => error_page(
-            StatusCode::BAD_REQUEST,
-            "line 1: static error: The request carries no readable query in data.",
-        ),
-    }
+    let arrived = Instant::now();
+    let saturated = interpreter.slots.available_permits() == 0;
+    let Ok(buffer) = interpreter.uploads.clone().try_acquire_owned() else {
+        return busy();
+    };
+    let ql = if request.method() == Method::POST {
+        let headers = request.headers().clone();
+        let limit = interpreter
+            .limits
+            .max_timeout
+            .clamp(Duration::from_secs(1), Duration::from_secs(15));
+        let body = match tokio::time::timeout_at(
+            (arrived + limit).into(),
+            Bytes::from_request(request, &()),
+        )
+        .await
+        {
+            Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
+            Ok(Err(rejection)) => return rejection.into_response(),
+            Ok(Ok(_)) if arrived.elapsed() >= limit => {
+                return StatusCode::REQUEST_TIMEOUT.into_response();
+            }
+            Ok(Ok(body)) => body,
+        };
+        let Some(ql) = query_from_body(&headers, &body) else {
+            return error_page(
+                StatusCode::BAD_REQUEST,
+                "line 1: static error: The request carries no readable query in data.",
+            );
+        };
+        ql
+    } else {
+        match Query::<DataParam>::try_from_uri(request.uri()) {
+            Ok(Query(param)) => param.data,
+            Err(rejection) => return rejection.into_response(),
+        }
+    };
+    drop(buffer);
+    interpreter.answer(ql, arrived, saturated).await
 }
 
 fn query_from_body(headers: &HeaderMap, body: &[u8]) -> Option<String> {
@@ -625,6 +747,100 @@ fn escape(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn writer_preserves_failures_inside_and_outside_strings() {
+        use regol::source::MappedFile;
+        let meta = ResponseMeta::new("base");
+        // Header writes a fixed prefix, then the quoted generator string.
+        let prefix = br#"{"version":0.6,"generator":"#;
+        for (writes, limit) in [(1023, 0), (1021, prefix.len() + 2)] {
+            for reason in ["cap", "timeout", "cancel"] {
+                let deadline = Deadline::new(
+                    Instant::now(),
+                    if reason == "timeout" {
+                        Duration::ZERO
+                    } else {
+                        DEFAULT_TIMEOUT
+                    },
+                );
+                if reason == "cancel" {
+                    deadline.cancel();
+                }
+                let mut out = Capped {
+                    body: vec![],
+                    deadline: &deadline,
+                    writes,
+                    limit: if reason == "cap" {
+                        limit
+                    } else {
+                        MAX_RESPONSE_BYTES
+                    },
+                };
+                let error = out.serialize::<MappedFile>(&meta, vec![]).unwrap_err();
+                assert!(
+                    matches!(
+                        (reason, classify(&error)),
+                        ("cap", Failure::Budget(_))
+                            | ("timeout", Failure::TimedOut)
+                            | ("cancel", Failure::Cancelled)
+                    ),
+                    "{reason} at write {writes}: {error}"
+                );
+                if writes == 1021 {
+                    assert_eq!(out.body.len(), prefix.len() + 1);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn short_response_rechecks_deadline_and_disconnect() {
+        for cancel in [false, true] {
+            let deadline = Deadline::new(Instant::now(), Duration::ZERO);
+            if cancel {
+                deadline.cancel();
+            }
+            let mut out = Capped {
+                body: vec![],
+                deadline: &deadline,
+                writes: 0,
+                limit: MAX_RESPONSE_BYTES,
+            };
+            let error = out
+                .serialize::<regol::source::MappedFile>(&ResponseMeta::new("base"), vec![])
+                .unwrap_err();
+            assert!(matches!(
+                (cancel, classify(&error)),
+                (true, Failure::Cancelled) | (false, Failure::TimedOut)
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn acquired_after_queue_deadline_is_busy_even_when_ready() {
+        let interpreter = Interpreter::new(
+            Arc::default(),
+            Limits {
+                max_timeout: DEFAULT_TIMEOUT,
+                queue_wait: Duration::from_millis(50),
+                slots: 1,
+            },
+        );
+        let busy = interpreter.slots.try_acquire().unwrap();
+        let mut pending =
+            Box::pin(interpreter.acquire_slot(Instant::now(), DEFAULT_TIMEOUT, false));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(pending.as_mut().poll(&mut cx).is_pending());
+        drop(busy);
+        tokio::time::sleep(Duration::from_millis(70)).await;
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), pending)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
 
     /// The budget messages of the pinned regol-overpass and regol, verbatim.
     /// `tests/budget_messages.rs` finds them in the pinned source, so that a

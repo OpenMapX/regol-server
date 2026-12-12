@@ -56,13 +56,20 @@ Errors use Overpass's wording:
 - A client that disconnects cancels its query, which gives its slot back at
   its next check.
 - Without a GOL, queries get 503 with `Retry-After: 30`.
-- Request bodies are limited to 1 MiB (413 beyond). A POST body is a form
-  `data=` field or, like Overpass, the raw QL.
-
-Responses are written into memory and sent whole, not streamed, and are capped
-at 64 MiB. A timeout or budget hit while the answer is being written thus still
-becomes a remark with no partial elements; a larger answer gets the budget
-remark `(regol: response exceeds 64 MiB)`.
+- Request bodies are limited to 1 MiB (413 beyond). Up to four uploads
+  per slot may hold a request buffer. Reading a body takes at most 15 s,
+  capped by the server timeout, then returns 408. Upload and compilation
+  time both count against the query timeout and saturation cutoffs.
+- Each query can collect up to 250,000 feature handles across all output
+  groups, including repeats. Each response can hold up to 64 MiB. Hitting
+  either limit returns the empty budget remark. Responses are buffered so
+  an expired query can still return a timeout remark without partial data.
+  At most two JSON response buffers per slot can be in use, including
+  completed bodies awaiting transmission. Buffer exhaustion returns 429.
+- Every output sorts by type (node, way, relation) and ID before applying
+  its limit, including `out qt N`. If the executor skips unusable geometry
+  or references during selection, the server refuses the partial result
+  with a runtime 400.
 
 Output differs from Overpass in a few known ways: `out geom` gives ways and
 relations no `bounds`, and relation members outside the extract are missing.

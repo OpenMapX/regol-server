@@ -29,6 +29,7 @@ tempfile = "3"
 
 [dev-dependencies]
 sha2 = "0.10"
+futures-util = { version = "0.3", default-features = false }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 
