@@ -109,7 +109,9 @@ file locks and durable rename. For bind mounts, use a private directory owned
 by the runtime user (65532 in the image), with mode 0700. The path and its
 parents must be trusted. Never modify a mapped GOL. The server binds its
 listener first and locks the directory for its lifetime. A build inherits
-that lock so even an orphaned child excludes a second writer.
+that lock across exec. On Linux the kernel sends the child SIGKILL if its
+parent dies. The child checks the parent PID after arming the signal so
+a death during startup cannot leave a stalled builder holding the lock.
 
 After syncing the new GOL, the server replaces `state.previous.json` and
 `state.json` via separate exclusive temporary files, fsyncs and renames.
@@ -125,7 +127,10 @@ The server records an interrupted attempt before spawning the build. A
 failure, panic or watchdog timeout keeps the serving GOL and retries after
 5 minutes, doubling up to 6 hours. A restart honours the recorded retry time.
 A new source, build fingerprint or build memory resets the backoff. The
-watchdog and orderly shutdown kill and reap a running build. A lifecycle
+watchdog and orderly shutdown kill and reap a running build. SIGTERM and
+SIGINT stop polling immediately and interrupt the builder before a new
+publication can begin. HTTP connections get up to three seconds to drain,
+then the server drops them and joins the lifecycle thread. A lifecycle
 thread that terminates unexpectedly causes the server to exit.
 
 `REGOL_BUILD_MEMORY_MIB` controls when the builder spills to disk. RSS can

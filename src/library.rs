@@ -624,6 +624,13 @@ impl<E: Env> Lifecycle<E> {
         }
     }
 
+    fn check_running(&self) -> Result<(), String> {
+        if self.stopping.load(Ordering::Acquire) {
+            return Err("build interrupted by shutdown".into());
+        }
+        Ok(())
+    }
+
     fn build(&mut self, mut source: SourceId) -> Result<(), String> {
         let dir = self.config.data_dir.clone();
 
@@ -670,6 +677,7 @@ impl<E: Env> Lifecycle<E> {
         )
         .store(&dir)
         .map_err(|e| format!("cannot record build attempt: {e}"))?;
+        self.check_running()?;
         self.env.build(builder::Build {
             pbf,
             out: &path,
@@ -698,6 +706,7 @@ impl<E: Env> Lifecycle<E> {
             .and_then(|r| r.serving)
             .filter(|old| old.gol != previous.gol && old.gol != state.gol)
             .filter(|old| open_recorded(&dir, old).is_ok());
+        self.check_running()?;
         Recorded {
             serving: Some(previous.clone()),
             backoff: None,

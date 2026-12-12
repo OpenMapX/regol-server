@@ -855,6 +855,9 @@ fn watchdog_reaps_child_and_persists_attempt() {
 dir=$(dirname "$3")
 echo $$ > "$dir/pid"
 cp "$dir/state.json" "$dir/attempt"
+for fd in /proc/$$/fd/*; do
+    if [ "$fd" -ef "$dir" ]; then touch "$dir/inherited"; fi
+done
 exec sleep 8
 "#,
     )
@@ -866,6 +869,10 @@ exec sleep 8
         panic!("watchdog did not stop the child")
     };
     assert!(error.contains("timed out"), "{error}");
+    assert!(
+        setup.gol_path("inherited").exists(),
+        "child lost the lock at exec"
+    );
     let pid = fs::read_to_string(setup.gol_path("pid")).unwrap();
     assert!(!Path::new("/proc").join(pid.trim()).exists());
     let attempt: serde_json::Value =
@@ -912,4 +919,143 @@ fn failed_manifest_publication_preserves_all_snapshots() {
     let mut restart = setup.lifecycle(env);
     restart.start();
     assert_eq!(setup.served_gol().unwrap(), current);
+}
+
+fn wait_until(mut condition: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !condition() {
+        assert!(std::time::Instant::now() < deadline, "condition timed out");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+struct Process(std::process::Child);
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn shutdown_stops_polling_before_draining_an_unread_response() {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::{TcpListener, TcpStream},
+        process::Command,
+    };
+    let setup = Setup::new();
+    drop(setup.serving(&MockEnv::new()));
+    let state = setup.gol_path(STATE_FILE);
+    let before = fs::read(&state).unwrap();
+    let log = setup.gol_path("server.log");
+    let addr = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let mut server = Process(
+        Command::new(env!("CARGO_BIN_EXE_regol-server"))
+            .env("REGOL_LISTEN", addr.to_string())
+            .env("REGOL_DATA_DIR", &setup.config.data_dir)
+            .env("REGOL_OSM_SOURCE", &setup.config.osm_source)
+            .env("REGOL_SOURCE_POLL_SECONDS", "1")
+            .env("RUST_LOG", "info")
+            .stderr(File::create(&log).unwrap())
+            .spawn()
+            .unwrap(),
+    );
+    let logged = |message: &str| fs::read_to_string(&log).unwrap().contains(message);
+    wait_until(|| logged("serving the recorded GOL"));
+    let mut client = TcpStream::connect(addr).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .unwrap();
+    let ql = "[out:json];way(51.16,6.60,51.24,6.80);out geom 50000;";
+    write!(
+        client,
+        "POST /api/interpreter HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{ql}",
+        ql.len()
+    )
+    .unwrap();
+    let mut reader = BufReader::new(client);
+    let mut headers = String::new();
+    while !headers.ends_with("\r\n\r\n") {
+        assert_ne!(reader.read_line(&mut headers).unwrap(), 0);
+    }
+    assert!(headers.starts_with("HTTP/1.1 200"), "{headers}");
+    let size: usize = headers
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length: "))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(size > 8_000_000, "{size}");
+    assert!(
+        Command::new("kill")
+            .args(["-TERM", &server.0.id().to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    wait_until(|| logged("shutting down"));
+    setup.replace_source(&fs::read(common::edges_pbf()).unwrap());
+    // Keep the body unread through two one-second polls and the drain deadline.
+    wait_until(|| {
+        assert_eq!(
+            fs::read(&state).unwrap(),
+            before,
+            "started a build during shutdown"
+        );
+        server.0.try_wait().unwrap().is_some()
+    });
+    assert!(server.0.wait().unwrap().success());
+    assert!(!logged("built GOL") && !logged("new GOL in service"));
+    drop(reader);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn parent_death_releases_the_inherited_build_lock() {
+    use std::{os::unix::fs::PermissionsExt, process::Command};
+    const ROOT: &str = "REGOL_TEST_BUILD_PARENT";
+    if let Some(root) = std::env::var_os(ROOT) {
+        let mut config = Config::from_env().unwrap();
+        config.data_dir = PathBuf::from(root);
+        config.osm_source = common::edges_pbf();
+        let exe = config.data_dir.join("stall.sh");
+        let mut life =
+            Lifecycle::new(config, Arc::default(), Arc::default(), SystemEnv { exe }).unwrap();
+        life.poll();
+        panic!("stalled build ended unexpectedly");
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("stall.sh");
+    fs::write(
+        &exe,
+        "#!/bin/sh\necho $$ > \"$REGOL_TEST_BUILD_PARENT/pid\"\nexec sleep 30\n",
+    )
+    .unwrap();
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut parent = Process(
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "parent_death_releases_the_inherited_build_lock"])
+            .env(ROOT, dir.path())
+            .spawn()
+            .unwrap(),
+    );
+    let pid = dir.path().join("pid");
+    wait_until(|| fs::read_to_string(&pid).is_ok_and(|s| !s.trim().is_empty()));
+    let proc = Path::new("/proc").join(fs::read_to_string(pid).unwrap().trim());
+    wait_until(|| fs::read_to_string(proc.join("comm")).is_ok_and(|s| s.trim() == "sleep"));
+    let lock = File::open(dir.path()).unwrap();
+    assert!(lock.try_lock().is_err());
+    let inherited = fs::read_dir(proc.join("fd"))
+        .unwrap()
+        .flatten()
+        .any(|fd| fs::read_link(fd.path()).is_ok_and(|path| path == dir.path()));
+    parent.0.kill().unwrap();
+    parent.0.wait().unwrap();
+    assert!(inherited, "exec lost the data directory descriptor");
+    wait_until(|| lock.try_lock().is_ok());
 }

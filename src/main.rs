@@ -116,8 +116,21 @@ fn corpus(file: &Path, expectations: Option<PathBuf>) -> Result<(), Box<dyn std:
     }
 }
 
-#[tokio::main]
-async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error>> {
+fn serve(config: Config) -> Result<(), Box<dyn std::error::Error>> {
+    let runtime = tokio::runtime::Runtime::new()?;
+    let (worker, result) = runtime.block_on(run_server(config))?;
+    // Drop remaining connections without waiting indefinitely for blocking queries.
+    runtime.shutdown_background();
+    worker.join().map_err(|_| "lifecycle thread panicked")?;
+    result?;
+    Ok(())
+}
+
+async fn run_server(
+    config: Config,
+) -> std::io::Result<(std::thread::JoinHandle<()>, std::io::Result<()>)> {
+    use std::{future::IntoFuture, time::Duration};
+    const HTTP_GRACE: Duration = Duration::from_secs(3);
     let handle = Arc::new(LibraryHandle::default());
     let progress = Arc::new(Progress::default());
     let listener = tokio::net::TcpListener::bind(config.listen).await?;
@@ -137,22 +150,37 @@ async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error>> {
         })?;
     let interpreter = Interpreter::new(handle, Limits::from_config(&config));
     tracing::info!(listen = %config.listen, "serving");
-    let result = axum::serve(listener, regol_server::router(interpreter, progress))
+    let (drain, draining) = tokio::sync::oneshot::channel::<()>();
+    let server = axum::serve(listener, regol_server::router(interpreter, progress))
         .with_graceful_shutdown(async {
-            tokio::select! {
-                _ = shutdown() => (),
-                _ = ended => {
-                    tracing::error!("the GOL lifecycle thread ended; exiting");
-                    std::process::exit(70);
-                }
-            }
+            let _ = draining.await;
         })
-        .await;
+        .into_future();
+    tokio::pin!(server);
+    let result = tokio::select! {
+        result = &mut server => Some(result),
+        _ = shutdown() => None,
+        _ = ended => {
+            tracing::error!("the GOL lifecycle thread ended; exiting");
+            std::process::exit(70);
+        }
+    };
     stopping.store(true, std::sync::atomic::Ordering::Release);
     worker.thread().unpark();
-    worker.join().map_err(|_| "lifecycle thread panicked")?;
-    result?;
-    Ok(())
+    let result = match result {
+        Some(result) => result,
+        None => {
+            tracing::info!("shutting down");
+            let _ = drain.send(());
+            tokio::time::timeout(HTTP_GRACE, &mut server)
+                .await
+                .unwrap_or_else(|_| {
+                    tracing::warn!("HTTP drain timed out, closing remaining connections");
+                    Ok(())
+                })
+        }
+    };
+    Ok((worker, result))
 }
 
 /// SIGTERM or SIGINT. As PID 1 in a container, the process has no default handlers.
@@ -164,5 +192,4 @@ async fn shutdown() {
         _ = terminate.recv() => {}
         _ = interrupt.recv() => {}
     }
-    tracing::info!("shutting down");
 }

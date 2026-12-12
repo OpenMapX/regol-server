@@ -106,10 +106,23 @@ impl Env for SystemEnv {
             .arg(job.memory_limit_mib.to_string());
         // Keep the directory locked even if the parent is killed during a build.
         let lock = job.lock.try_clone().map_err(|e| e.to_string())?;
-        // SAFETY: only fcntl runs between fork and exec. It changes the child's
-        // descriptor flags, leaving the parent's close-on-exec flag alone.
+        #[cfg(target_os = "linux")]
+        let parent = rustix::process::getpid();
+        // SAFETY: only async-signal-safe descriptor operations and direct
+        // Linux syscalls run after fork. No allocation or parent locks.
         unsafe {
             command.pre_exec(move || {
+                #[cfg(target_os = "linux")]
+                {
+                    use rustix::process::{Signal, getppid, set_parent_process_death_signal};
+                    set_parent_process_death_signal(Some(Signal::KILL))?;
+                    // A parent that died before prctl cannot send the signal.
+                    if getppid() != Some(parent) {
+                        return Err(io::Error::from_raw_os_error(
+                            rustix::io::Errno::SRCH.raw_os_error(),
+                        ));
+                    }
+                }
                 rustix::io::fcntl_setfd(&lock, rustix::io::FdFlags::empty()).map_err(Into::into)
             });
         }
