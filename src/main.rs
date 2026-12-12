@@ -130,7 +130,13 @@ async fn run_server(
     config: Config,
 ) -> std::io::Result<(std::thread::JoinHandle<()>, std::io::Result<()>)> {
     use std::{future::IntoFuture, time::Duration};
+    use tokio::signal::unix::{SignalKind, signal};
     const HTTP_GRACE: Duration = Duration::from_secs(3);
+
+    // Subscribe before binding or starting the lifecycle. The streams retain
+    // signals received during startup until the first poll below.
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
     let handle = Arc::new(LibraryHandle::default());
     let progress = Arc::new(Progress::default());
     let listener = tokio::net::TcpListener::bind(config.listen).await?;
@@ -158,8 +164,9 @@ async fn run_server(
         .into_future();
     tokio::pin!(server);
     let result = tokio::select! {
+        _ = terminate.recv() => None,
+        _ = interrupt.recv() => None,
         result = &mut server => Some(result),
-        _ = shutdown() => None,
         _ = ended => {
             tracing::error!("the GOL lifecycle thread ended; exiting");
             std::process::exit(70);
@@ -181,15 +188,4 @@ async fn run_server(
         }
     };
     Ok((worker, result))
-}
-
-/// SIGTERM or SIGINT. As PID 1 in a container, the process has no default handlers.
-async fn shutdown() {
-    use tokio::signal::unix::{SignalKind, signal};
-    let mut terminate = signal(SignalKind::terminate()).expect("install a SIGTERM handler");
-    let mut interrupt = signal(SignalKind::interrupt()).expect("install a SIGINT handler");
-    tokio::select! {
-        _ = terminate.recv() => {}
-        _ = interrupt.recv() => {}
-    }
 }

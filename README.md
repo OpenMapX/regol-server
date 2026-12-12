@@ -135,8 +135,10 @@ The server records an interrupted attempt before spawning the build. A
 failure, panic or watchdog timeout keeps the serving GOL and retries after
 5 minutes, doubling up to 6 hours. A restart honours the recorded retry time.
 A new source, build fingerprint or build memory resets the backoff. The
-watchdog and orderly shutdown kill and reap a running build. SIGTERM and
-SIGINT stop polling and interrupt the builder. The final shutdown check
+watchdog and orderly shutdown kill and reap a running build. The server
+registers SIGTERM and SIGINT handlers before binding the listener or
+locking the data directory. Either signal stops polling and interrupts
+the builder, including during startup. The final shutdown check
 runs after syncing the new GOL, immediately before creating its hard link.
 A shutdown observed by that check leaves the old generation in service.
 Once the check passes, publication runs to completion through the hard
