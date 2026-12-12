@@ -107,11 +107,12 @@ centre. A sparse box can legitimately contain zero nodes.
 Give `REGOL_DATA_DIR` exclusively to this server on a local filesystem with
 file locks, hard links and durable rename. For bind mounts, use a private
 directory owned by the runtime user (65532 in the image), with mode 0700.
-The path and its parents must be trusted. Never modify a mapped GOL. The server binds its
-listener first and locks the directory for its lifetime. A build inherits
-that lock across exec. On Linux the kernel sends the child SIGKILL if its
-parent dies. The child checks the parent PID after arming the signal so
-a death during startup cannot leave a stalled builder holding the lock.
+The path and its parents must be trusted. Never modify a mapped GOL. The
+server binds its listener first and locks the directory for its lifetime.
+A build inherits that lock across exec. On Linux the kernel sends the child
+SIGKILL if its parent dies. The child checks the parent PID after arming the
+signal so a death during startup cannot leave a stalled builder holding
+the lock.
 
 After syncing the new GOL, the server replaces `state.previous.json` and
 `state.json` via separate exclusive temporary files, fsyncs and renames.
@@ -221,6 +222,27 @@ valid OSM feature reaches them, so in practice only a damaged GOL would, and
 then the remark makes a client shrink its area in vain until the GOL is
 rebuilt.
 
+## Before the first release
+
+Configure these GitHub settings before creating a release tag.
+
+- Protect `main` with a branch ruleset requiring reviewed pull requests
+  and passing CI, including for changes to workflows. Block force pushes
+  and deletion.
+- Protect `v*` tags. Restrict creation to release maintainers and disallow
+  updates and deletion. Use separate creation and immutability rulesets
+  so permission to create a tag cannot bypass the other restrictions.
+- Set the default Actions token permissions to read-only.
+- Create the `release` environment with required reviewers, allow deployments
+  only from matching `v*` tags, and disable administrator bypass. Both the
+  package publisher and release notes job use this environment.
+- Allow the repository to publish the `openmapx/regol-server` package in
+  GHCR. Check organization package creation permissions and grant this
+  repository Actions write access if the package already exists. After
+  the first publish, make the package public and verify an anonymous pull
+  by digest before pinning it in OpenMapX.
+- Enable Issues so the weekly corpus job can report failures.
+
 ## Workflows
 
 - `ci.yml` checks pins and the OCI verifier, fetches locked dependencies
@@ -236,9 +258,10 @@ rebuilt.
     tests with a fresh locked fetch.
   - The read-only scan job builds one linux/amd64 OCI archive with BuildKit
     SBOM and provenance. It verifies the index, runtime config including
-    nonroot user, layers and in-toto subjects, then scans just that platform
-    manifest with Trivy for fixable HIGH and CRITICAL vulnerabilities. Only
-    a passing archive can be handed to the publisher.
+    nonroot user, layers and in-toto subjects. The verified amd64 image
+    must pass the same size check as CI, including a successful, nonempty
+    export. Trivy checks that manifest for fixable HIGH and CRITICAL
+    vulnerabilities. Only a passing archive goes to the publisher.
   - Only the publisher can write packages. It checks the archive checksum
     and index digest supplied by the scan job, revalidates the graph and
     copies it by digest with Skopeo. It downloads the graph again and

@@ -76,12 +76,8 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: Check the image size
-        run: |
-          container=$(docker create regol-server:ci)
-          trap 'docker rm "$container" >/dev/null' EXIT
-          size=$(docker export "$container" | wc -c)
-          echo "Uncompressed root filesystem tar is $size bytes"
-          test "$size" -lt 80000000
+        shell: bash
+        run: bash scripts/check-image-size.sh regol-server:ci
       - name: Answer the version and a fixture query
         run: |
           docker run --rm regol-server:ci --version

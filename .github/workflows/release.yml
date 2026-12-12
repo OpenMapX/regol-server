@@ -101,6 +101,20 @@ jobs:
           python3 scripts/verify_oci.py layout "$digest" "$GITHUB_SHA" "$VERSION" --scan scan
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "archive=$(sha256sum candidate.tar | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Check the verified amd64 image size
+        shell: bash
+        run: |
+          set -euo pipefail
+          manifest=$(jq -er '.manifests[0].digest' scan/index.json)
+          config=$(jq -er '.config.digest' "scan/blobs/sha256/${manifest#sha256:}")
+          skopeo copy oci:scan docker-archive:runtime.tar
+          # Docker's local ID depends on the image store. Check the actual
+          # root filesystem layers against the verified OCI config.
+          image=$(docker load --input runtime.tar | awk '/^Loaded image ID: sha256:/ {print $4}')
+          expected=$(jq -cer '.rootfs.diff_ids' "scan/blobs/sha256/${config#sha256:}")
+          actual=$(docker image inspect "$image" | jq -cer '.[0].RootFS.Layers')
+          test "$actual" = "$expected"
+          bash scripts/check-image-size.sh "$image"
       - name: Gate the candidate on fixable HIGH and CRITICAL findings
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -125,6 +139,7 @@ jobs:
   push:
     name: Copy the verified layout and promote its digest
     needs: [check, scan]
+    environment: release
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -170,6 +185,7 @@ jobs:
   release:
     name: Write the digest to the release notes
     needs: [check, push]
+    environment: release
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
