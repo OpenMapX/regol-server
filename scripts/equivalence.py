@@ -9,12 +9,10 @@ geometry when present). Relation members that are absent from the extract are
 dropped from Overpass's answer first: regol drops them when it builds the GOL.
 Overpass's `bounds` are not compared; regol-server does not emit them.
 
-Every difference must be listed in the allowlist with a reason, or the script
-exits 1.
+Any difference after normalisation makes the script exit 1.
 
 Usage:
-  equivalence.py --corpus corpus/openmapx.json --overpass URL --regol URL \
-      --allowlist equivalence-allowlist.json --present-ids ids.txt
+  equivalence.py --corpus corpus/openmapx.json --overpass URL --regol URL --present-ids ids.txt
 
 `--present-ids` lists the extract's objects, one per line, starting with
 n<id>, w<id> or r<id>, as `osmium cat <pbf> -f opl` prints them.
@@ -168,35 +166,20 @@ def compare(overpass, regol, present):
     return differences
 
 
-def allowed(entry_id, difference, allowlist, used):
-    for index, rule in enumerate(allowlist):
-        if rule["id"] == entry_id and rule["match"] in difference:
-            used.add(index)
-            return True
-    return False
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--corpus", required=True)
     parser.add_argument("--overpass", required=True, help="Overpass /api/interpreter URL")
     parser.add_argument("--regol", required=True, help="regol-server /api/interpreter URL")
-    parser.add_argument("--allowlist", required=True)
     parser.add_argument("--present-ids", required=True)
     args = parser.parse_args()
 
     with open(args.corpus, encoding="utf-8") as corpus_file:
         corpus = json.load(corpus_file)
-    with open(args.allowlist, encoding="utf-8") as allowlist_file:
-        allowlist = json.load(allowlist_file)
-    for rule in allowlist:
-        if not rule.get("id") or not rule.get("match") or not str(rule.get("reason", "")).strip():
-            sys.exit(f"every allowlist entry needs an id, a match and a reason: {rule}")
     present = present_ids(args.present_ids)
 
     report = ["| entry | overpass | regol-server | result |", "|---|---|---|---|"]
     failures = []
-    used = set()
     for entry in corpus:
         entry_id, ql = entry["id"], entry["ql"]
         o_status, o_json, o_body, o_time = post(args.overpass, ql)
@@ -211,29 +194,17 @@ def main():
         else:
             differences = compare(o_json, r_json, present)
             counts = f"{len(r_json['elements'])} elements, {r_time * 1000:.0f} ms"
-        unexpected = [d for d in differences if not allowed(entry_id, d, allowlist, used)]
-        result = "same" if not differences else (
-            f"{len(differences)} allowed" if not unexpected else f"{len(unexpected)} unexpected"
-        )
+        result = f"{len(differences)} differences" if differences else "same"
         report.append(
             f"| {entry_id} | {len(o_json['elements'])} elements, {o_time * 1000:.0f} ms"
             f" | {counts} | {result} |"
         )
-        failures.extend(f"{entry_id}: {d}" for d in unexpected[:50])
-        if len(unexpected) > 50:
-            failures.append(f"{entry_id}: … and {len(unexpected) - 50} more")
+        failures.extend(f"{entry_id}: {d}" for d in differences[:50])
+        if len(differences) > 50:
+            failures.append(f"{entry_id}: … and {len(differences) - 50} more")
 
-    unused = [rule for index, rule in enumerate(allowlist) if index not in used]
-    lines = report + [""]
-    if unused:
-        lines.append("Allowlist entries that matched nothing (remove them):")
-        lines.extend(f"- {rule['id']}: {rule['match']}" for rule in unused)
-        lines.append("")
-    if failures:
-        lines.append("Differences not in the allowlist:")
-        lines.extend(f"- {failure}" for failure in failures)
-    else:
-        lines.append("No unexpected differences.")
+    lines = report + ["", "Differences:" if failures else "No differences."]
+    lines.extend(f"- {failure}" for failure in failures)
     text = "\n".join(lines) + "\n"
     print(text)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")

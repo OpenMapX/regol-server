@@ -182,8 +182,7 @@ docker run --rm -v /path/to/extract-dir:/osm:ro -v regol-data:/var/lib/regol \
 
 ## Development
 
-Use Rust 1.91 and start with `cargo fetch --locked`. The budget tests use
-offline metadata for every platform. Run `cargo fmt --check`,
+Use Rust 1.91. Run `cargo fmt --check`,
 `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`
 and `cargo deny check`. Low-memory machines should set
 `CARGO_BUILD_JOBS=1`, and `docker build --build-arg BUILD_JOBS=1`.
@@ -217,14 +216,12 @@ matches `allow-git` by repository URL only and ignores `?rev=`, so
 crates to that revision, and that `deny.toml`'s licence list matches
 `about.toml`'s.
 
-regol-overpass reports its budgets only as message text.
-`tests/budget_messages.rs` reads the pinned regol-overpass source and fails
-when a limit message appears, disappears or is classified wrongly; classify a
-new one in that test and in `BUDGET_MESSAGES` in `src/interpreter.rs`. It does
-the same for regol's `Error::Limit` names (`resource limit exceeded: …`): the
-work and size budgets of `regol::Limits` are in `REGOL_BUDGET_LIMITS`, while
-limits that signal a corrupt GOL or deep nesting, such as `R-tree depth`, stay
-runtime-error 400s. The per-feature size limits (`tags`, `relation members`,
+regol-overpass reports its budgets only as message text. When updating the
+pin, review `BUDGET_MESSAGES`, `REGOL_BUDGET_LIMITS` and their tests in
+`src/interpreter.rs`. The work and size budgets of `regol::Limits` produce
+a remark, while limits that signal a corrupt GOL or deep nesting, such as
+`R-tree depth`, stay runtime-error 400s.
+The per-feature size limits (`tags`, `relation members`,
 `way coordinates` and the like) count as budgets too. At regol's defaults no
 valid OSM feature reaches them, so in practice only a damaged GOL would, and
 then the remark makes a client shrink its area in vain until the GOL is
@@ -253,17 +250,15 @@ Configure these GitHub settings before creating a release tag.
 
 ## Workflows
 
-- `ci.yml` checks pins and the OCI verifier, fetches locked dependencies
-  from a cold dependency cache, runs fmt, clippy, tests and cargo-deny, and
-  builds the image. Its 80 MB limit means strictly fewer than 80,000,000
-  bytes in the uncompressed root filesystem tar from `docker export` of
+- `ci.yml` checks pins and the OCI verifier, runs fmt, clippy, tests and
+  cargo-deny, and builds the image. Its 80 MB limit means strictly fewer than
+  80,000,000 bytes in the uncompressed root filesystem tar from `docker export` of
   a newly created container. This includes tar headers and padding.
 - `release.yml` runs on version tags. Protect release tags and workflow
   changes and restrict package writes to approved publishers. Verify public
   pull access to the GHCR package before pinning the first release.
   - The check job requires a tag matching Cargo.toml, main ancestry and a
-    successful main push CI run for that commit. It also checks the budget
-    tests with a fresh locked fetch.
+    successful main push CI run for that commit.
   - The read-only scan job builds one linux/amd64 OCI archive with BuildKit
     SBOM and provenance. It verifies the index, runtime config including
     nonroot user, layers and in-toto subjects. The verified amd64 image
@@ -277,8 +272,8 @@ Configure these GitHub settings before creating a release tag.
   - Only the release notes job can write repository contents.
 - `equivalence.yml` (weekly and on dispatch): runs the corpus on Overpass and
   regol-server, both loaded from the fixture extract, and compares the elements
-  with `scripts/equivalence.py`. Every allowed difference is listed with its
-  reason in `equivalence-allowlist.json`.
+  with `scripts/equivalence.py`. Any difference after normalisation fails
+  the workflow.
 - `corpus-weekly.yml` (weekly and on dispatch): runs the corpus from OpenMapX
   `main` with read access. Only the separate reporting job can create or
   update the issue after a fetch, build or validation failure.

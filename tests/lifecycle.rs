@@ -549,71 +549,41 @@ fn backoff_survives_a_restart() {
     );
 }
 
-/// Serve a GOL, then fail to build a changed source once: a backoff in `state.json`.
-fn failed_once(setup: &Setup, env: &MockEnv) {
-    let mut lifecycle = setup.serving(env);
-    env.fail.store(true, Ordering::SeqCst);
-    setup.replace_source(b"version 2");
-    assert_eq!(lifecycle.poll(), Poll::Pending);
-    assert!(matches!(lifecycle.poll(), Poll::Failed(_)));
-    assert!(
-        Recorded::load(&setup.config.data_dir)
-            .unwrap()
-            .backoff
-            .is_some()
-    );
-    env.fail.store(false, Ordering::SeqCst);
-}
-
 #[test]
-fn different_build_memory_resets_the_backoff() {
-    let setup = Setup::new();
-    let env = MockEnv::new();
-    failed_once(&setup, &env);
-    let backoff = Recorded::load(&setup.config.data_dir)
-        .unwrap()
-        .backoff
-        .unwrap();
-    assert_eq!(backoff.build_memory_mib, Some(1024));
+fn different_build_memory_or_fingerprint_resets_the_backoff() {
+    for change_memory in [true, false] {
+        let setup = Setup::new();
+        let env = MockEnv::new();
+        let mut lifecycle = setup.serving(&env);
+        env.fail.store(true, Ordering::SeqCst);
+        setup.replace_source(b"version 2");
+        assert_eq!(lifecycle.poll(), Poll::Pending);
+        assert!(matches!(lifecycle.poll(), Poll::Failed(_)));
+        drop(lifecycle);
+        env.fail.store(false, Ordering::SeqCst);
 
-    // The operator raises the memory after an OOM kill and restarts.
-    let restarted = Setup {
-        config: Config {
-            build_memory_mib: 2048,
-            ..setup.config.clone()
-        },
-        handle: Arc::new(LibraryHandle::default()),
-        progress: Arc::new(Progress::default()),
-        ..setup
-    };
-    let mut lifecycle = restarted.lifecycle(env.clone());
-    lifecycle.start();
-    assert_eq!(restarted.progress.get(), BuildState::Idle);
-    assert_eq!(lifecycle.poll(), Poll::Pending);
-    assert_eq!(lifecycle.poll(), Poll::Built);
-    assert_eq!(env.builds(), 3);
-}
+        let mut restarted = Setup {
+            handle: Arc::default(),
+            progress: Arc::default(),
+            ..setup
+        };
+        let mut recorded = Recorded::load(&restarted.config.data_dir).unwrap();
+        let backoff = recorded.backoff.as_mut().unwrap();
+        assert_eq!(backoff.build_memory_mib, Some(1024));
+        if change_memory {
+            restarted.config.build_memory_mib = 2048;
+        } else {
+            backoff.fingerprint = "regol-server 0.0.0; regol 0.0.0".into();
+            recorded.store(&restarted.config.data_dir).unwrap();
+        }
 
-#[test]
-fn different_fingerprint_resets_the_backoff() {
-    let setup = Setup::new();
-    let env = MockEnv::new();
-    failed_once(&setup, &env);
-    let mut recorded = Recorded::load(&setup.config.data_dir).unwrap();
-    recorded.backoff.as_mut().unwrap().fingerprint = "regol-server 0.0.0; regol 0.0.0".into();
-    recorded.store(&setup.config.data_dir).unwrap();
-
-    let restarted = Setup {
-        handle: Arc::new(LibraryHandle::default()),
-        progress: Arc::new(Progress::default()),
-        ..setup
-    };
-    let mut lifecycle = restarted.lifecycle(env.clone());
-    lifecycle.start();
-    assert_eq!(restarted.progress.get(), BuildState::Idle);
-    assert_eq!(lifecycle.poll(), Poll::Pending);
-    assert_eq!(lifecycle.poll(), Poll::Built);
-    assert_eq!(env.builds(), 3);
+        let mut lifecycle = restarted.lifecycle(env.clone());
+        lifecycle.start();
+        assert_eq!(restarted.progress.get(), BuildState::Idle);
+        assert_eq!(lifecycle.poll(), Poll::Pending);
+        assert_eq!(lifecycle.poll(), Poll::Built);
+        assert_eq!(env.builds(), 3);
+    }
 }
 
 #[test]

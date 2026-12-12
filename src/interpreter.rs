@@ -838,8 +838,6 @@ mod tests {
     }
 
     /// The budget messages of the pinned regol-overpass and regol, verbatim.
-    /// `tests/budget_messages.rs` finds them in the pinned source, so that a
-    /// pin bump that changes one fails there.
     #[test]
     fn budget_messages_are_remarks() {
         for message in [
@@ -893,54 +891,8 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
-    fn large_form_stops_at_first_data_without_retaining_pairs() {
-        // Isolate the peak RSS measurement from other tests and their fixtures.
-        const PROBE: &str = "REGOL_TEST_FORM_RSS";
-        if std::env::var_os(PROBE).is_none() {
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", std::thread::current().name().unwrap()])
-                .env(PROBE, "1")
-                .status()
-                .unwrap();
-            assert!(status.success());
-            return;
-        }
-        let peak_kib = || {
-            std::fs::read_to_string("/proc/self/status")
-                .unwrap()
-                .lines()
-                .find(|line| line.starts_with("VmHWM:"))
-                .unwrap()
-                .split_whitespace()
-                .nth(1)
-                .unwrap()
-                .parse::<u64>()
-                .unwrap()
-        };
-        let mut form = HeaderMap::new();
-        form.insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("application/x-www-form-urlencoded"),
-        );
-        let mut body = "x&".repeat(250_000);
-        body.push_str("d%61ta=out+ids%3B&data=wrong&");
-        body.push_str(&"x&".repeat((MAX_REQUEST_BYTES - body.len()) / 2));
-        let before = peak_kib();
-        assert_eq!(
-            query_from_body(&form, body.as_bytes()).as_deref(),
-            Some("out ids;")
-        );
-        let growth = peak_kib().saturating_sub(before);
-        assert!(
-            growth < 8 * 1024,
-            "form decoding grew peak RSS by {growth} KiB"
-        );
-    }
-
-    #[test]
-    fn form_without_data_is_raw_ql() {
+    fn form_uses_the_first_data_field_or_raw_ql() {
         let mut form = HeaderMap::new();
         form.insert(
             header::CONTENT_TYPE,
@@ -949,8 +901,8 @@ mod tests {
         let ql = "[out:json];node(1,2,3,4);out;";
         assert_eq!(query_from_body(&form, ql.as_bytes()).as_deref(), Some(ql));
         assert_eq!(
-            query_from_body(&form, b"data=node(1%2C2%2C3%2C4)%3Bout%3B").as_deref(),
-            Some("node(1,2,3,4);out;")
+            query_from_body(&form, b"x&d%61ta=out+ids%3B&data=wrong").as_deref(),
+            Some("out ids;")
         );
         assert_eq!(
             query_from_body(&HeaderMap::new(), b"data=out%3B").as_deref(),

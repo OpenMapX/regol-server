@@ -90,7 +90,6 @@ jobs:
             --corpus corpus/openmapx.json \
             --overpass http://127.0.0.1:12345/api/interpreter \
             --regol http://127.0.0.1:8084/api/interpreter \
-            --allowlist equivalence-allowlist.json \
             --present-ids work/present-ids.txt
 
       - name: Engine logs
