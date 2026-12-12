@@ -2,7 +2,7 @@
 
 # Builder: the server with an embedded dependency list for scanners, the
 # third-party licence notices and the fixture GOL for `regol-server corpus`.
-FROM rust:1.91-bookworm@sha256:c1e5f19e773b7878c3f7a805dd00a495e747acbdc76fb2337a4ebf0418896b33 AS builder
+FROM rust:1.91-trixie@sha256:867f1d1162913c401378a8504fb17fe2032c760dc316448766f150a130204aad AS builder
 # Parallel rustc jobs; empty means one per CPU. Low-memory hosts pass 1.
 ARG BUILD_JOBS=
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
@@ -24,7 +24,7 @@ RUN /out/regol-server build tests/fixtures/area.osm.pbf /out/fixture.gol \
  && chmod 0644 /out/fixture.gol \
  && mkdir /out/data
 
-FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd
 LABEL org.opencontainers.image.title="regol-server" \
       org.opencontainers.image.description="Overpass-compatible HTTP server over regol GOL snapshots. The bundled fixture data in /usr/share/regol is © OpenStreetMap contributors, ODbL 1.0 (see /usr/share/regol/NOTICE)." \
       org.opencontainers.image.source="https://github.com/OpenMapX/regol-server" \

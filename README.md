@@ -135,8 +135,12 @@ a cgroup-wide kill can terminate both processes.
 
 ## Image
 
-`ghcr.io/openmapx/regol-server`, `linux/amd64`, distroless, user `nonroot`,
-port 8080. It contains:
+`ghcr.io/openmapx/regol-server` runs on `linux/amd64` as `nonroot` (UID 65532)
+and listens on port 8080. The Dockerfile pins both `rust:1.91-trixie` and
+`gcr.io/distroless/cc-debian13:nonroot` by digest so the builder and runtime
+use Debian 13's glibc. Renovate groups digest updates for these two images.
+
+The image includes the following files.
 
 - `/regol-server`;
 - the fixture GOL at `/usr/share/regol/fixture.gol`, built from

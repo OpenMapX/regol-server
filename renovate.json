@@ -29,6 +29,20 @@
       "dependencyDashboardApproval": true
     },
     {
+      "description": "Update the Debian 13 builder and nonroot runtime digests together",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "rust",
+        "gcr.io/distroless/cc-debian13"
+      ],
+      "matchUpdateTypes": [
+        "digest"
+      ],
+      "groupName": "Debian 13 image digests"
+    },
+    {
       "description": "cargo-deny 0.22 needs Rust 1.95; CI and the builder use 1.91",
       "matchDatasources": [
         "crate"
