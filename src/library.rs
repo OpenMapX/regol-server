@@ -4,7 +4,7 @@
 use std::{
     fs::{self, File},
     io::{self, Seek, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     panic::{self, AssertUnwindSafe},
     path::Path,
     sync::{
@@ -680,6 +680,7 @@ impl<E: Env> Lifecycle<E> {
         // destination. Own only this attempt, never sweep by filename.
         let mut staging = tempfile::Builder::new()
             .prefix(".regol-build-")
+            .permissions(fs::Permissions::from_mode(0o700))
             .tempdir_in(&dir)
             .map_err(|e| format!("cannot create build directory: {e}"))?;
         let job = builder::Build {

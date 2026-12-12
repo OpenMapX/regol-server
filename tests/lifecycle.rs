@@ -862,6 +862,7 @@ fn watchdog_reaps_child_and_persists_attempt() {
 dir=$(dirname "$0")/../data
 stage=$(dirname "$3")
 echo "$stage" > "$dir/stage"
+stat -c %a "$stage" > "$dir/mode"
 mkdir "$stage/.regol-spill-test"
 echo partial > "$stage/.regol-spill-test/bytes"
 echo partial > "$3"
@@ -886,6 +887,8 @@ exec sleep 8
         setup.gol_path("inherited").exists(),
         "child lost the lock at exec"
     );
+    let mode = fs::read_to_string(setup.gol_path("mode")).unwrap();
+    assert_eq!(mode.trim(), "700");
     let stage = fs::read_to_string(setup.gol_path("stage")).unwrap();
     let stage = Path::new(stage.trim());
     assert_eq!(stage.parent(), Some(setup.config.data_dir.as_path()));
