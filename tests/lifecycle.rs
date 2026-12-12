@@ -30,6 +30,7 @@ struct MockEnv {
     fail: Arc<AtomicBool>,
     panic: Arc<AtomicBool>,
     block_publication: Arc<AtomicBool>,
+    fixture: Option<PathBuf>,
 }
 
 impl MockEnv {
@@ -43,6 +44,7 @@ impl MockEnv {
             fail: Arc::new(AtomicBool::new(false)),
             panic: Arc::new(AtomicBool::new(false)),
             block_publication: Arc::new(AtomicBool::new(false)),
+            fixture: None,
         }
     }
 
@@ -65,7 +67,7 @@ impl Env for MockEnv {
     }
 
     fn build(&self, job: Build<'_>) -> Result<(), String> {
-        let out = job.out;
+        let out = job.out();
         self.builds.fetch_add(1, Ordering::SeqCst);
         if self.fail.load(Ordering::SeqCst) {
             return Err("mock build failure".into());
@@ -74,13 +76,18 @@ impl Env for MockEnv {
             panic!("mock build panic");
         }
         if self.block_publication.load(Ordering::SeqCst) {
-            let state = out.parent().unwrap().join(STATE_FILE);
+            let state = job.staging.path().parent().unwrap().join(STATE_FILE);
             fs::remove_file(&state).unwrap();
             fs::create_dir(&state).unwrap();
         }
-        std::fs::copy(common::fixture_path(), out)
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+        std::fs::copy(
+            self.fixture
+                .as_deref()
+                .unwrap_or_else(|| common::fixture_path()),
+            out,
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
     }
 }
 
@@ -437,7 +444,7 @@ impl Env for Swapping {
         let (started, paused) = self.gate.lock().unwrap().take().unwrap();
         started.send(()).unwrap();
         paused.recv_timeout(Duration::from_secs(15)).unwrap();
-        fs::copy(common::edges_path(), job.out).unwrap();
+        fs::copy(common::edges_path(), job.out()).unwrap();
         Ok(())
     }
 }
@@ -852,7 +859,13 @@ fn watchdog_reaps_child_and_persists_attempt() {
     fs::write(
         &exe,
         r#"#!/bin/sh
-dir=$(dirname "$3")
+dir=$(dirname "$0")/../data
+stage=$(dirname "$3")
+echo "$stage" > "$dir/stage"
+mkdir "$stage/.regol-spill-test"
+echo partial > "$stage/.regol-spill-test/bytes"
+echo partial > "$3"
+echo partial > "$stage/.temporary-output"
 echo $$ > "$dir/pid"
 cp "$dir/state.json" "$dir/attempt"
 for fd in /proc/$$/fd/*; do
@@ -873,6 +886,10 @@ exec sleep 8
         setup.gol_path("inherited").exists(),
         "child lost the lock at exec"
     );
+    let stage = fs::read_to_string(setup.gol_path("stage")).unwrap();
+    let stage = Path::new(stage.trim());
+    assert_eq!(stage.parent(), Some(setup.config.data_dir.as_path()));
+    assert!(!stage.exists(), "leaked interrupted build files");
     let pid = fs::read_to_string(setup.gol_path("pid")).unwrap();
     assert!(!Path::new("/proc").join(pid.trim()).exists());
     let attempt: serde_json::Value =
@@ -1058,4 +1075,47 @@ fn parent_death_releases_the_inherited_build_lock() {
     parent.0.wait().unwrap();
     assert!(inherited, "exec lost the data directory descriptor");
     wait_until(|| lock.try_lock().is_ok());
+}
+
+#[test]
+fn missing_spatial_entry_prevents_publication() {
+    use regol_server::library::open_gol;
+    let setup = Setup::new();
+    let broken = setup._dir.path().join("broken.gol");
+    // In edges.gol the single node leaf follows its 20-byte R-tree entry
+    // (relative pointer with leaf and last flags, then four coordinates).
+    // Move only the index box to (0,0), leaving the record intact.
+    let original = open_gol(common::edges_path()).unwrap();
+    let node = original.features().next().unwrap().unwrap();
+    assert_eq!(node.id().to_string(), "N1");
+    let point = node.bounds().unwrap().min;
+    let entry = [20 | 3, point.x, point.y, point.x, point.y]
+        .map(i32::to_le_bytes)
+        .concat();
+    let mut bytes = fs::read(common::edges_path()).unwrap();
+    let offset = bytes.windows(entry.len()).position(|v| v == entry).unwrap();
+    bytes[offset + 4..offset + 20].fill(0);
+    fs::write(&broken, bytes).unwrap();
+    let damaged = open_gol(&broken).unwrap();
+    let feature = damaged.features().next().unwrap().unwrap();
+    assert_eq!(feature.id(), node.id());
+    assert_eq!(feature.bounds().unwrap(), node.bounds().unwrap());
+    assert!(
+        damaged
+            .feature_set()
+            .in_bounds(feature.bounds().unwrap())
+            .get(feature.id())
+            .unwrap()
+            .is_none()
+    );
+
+    let mut life = setup.lifecycle(MockEnv {
+        fixture: Some(broken),
+        ..MockEnv::new()
+    });
+    life.start();
+    assert!(matches!(life.poll(), Poll::Failed(e) if e.contains("missing smoke feature N1")));
+    assert!(setup.handle.current().is_none());
+    assert!(State::load(&setup.config.data_dir).unwrap().is_none());
+    assert!(!setup.gol_path("state.previous.json").exists());
 }

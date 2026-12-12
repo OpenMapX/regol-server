@@ -66,11 +66,17 @@ pub trait Env: Send + 'static {
 /// The input is already open and has passed the poll identity check.
 pub struct Build<'a> {
     pub pbf: File,
-    pub out: &'a Path,
+    pub staging: &'a mut tempfile::TempDir,
     pub lock: &'a File,
     pub memory_limit_mib: u64,
     pub timeout: Duration,
     pub stopping: &'a AtomicBool,
+}
+
+impl Build<'_> {
+    pub fn out(&self) -> PathBuf {
+        self.staging.path().join("snapshot.gol")
+    }
 }
 
 pub struct SystemEnv {
@@ -99,9 +105,9 @@ impl Env for SystemEnv {
         let mut command = Command::new(&self.exe);
         command
             .arg("build")
-            .stdin(Stdio::from(job.pbf))
             .arg("/proc/self/fd/0")
-            .arg(job.out)
+            .arg(job.out())
+            .stdin(Stdio::from(job.pbf))
             .arg("--memory-limit-mib")
             .arg(job.memory_limit_mib.to_string());
         // Keep the directory locked even if the parent is killed during a build.
@@ -129,11 +135,19 @@ impl Env for SystemEnv {
         let mut child = command
             .spawn()
             .map_err(|e| format!("cannot start the build: {e}"))?;
+        // An unwinding parent or a failed wait cannot prove the child is done.
+        job.staging.disable_cleanup(true);
         let started = Instant::now();
         let failure = loop {
             match child.try_wait() {
-                Ok(Some(status)) if status.success() => return Ok(()),
-                Ok(Some(status)) => return Err(format!("the build process failed ({status})")),
+                Ok(Some(status)) => {
+                    job.staging.disable_cleanup(false);
+                    return if status.success() {
+                        Ok(())
+                    } else {
+                        Err(format!("the build process failed ({status})"))
+                    };
+                }
                 Ok(None) => {}
                 Err(e) => break format!("cannot wait for the build: {e}"),
             }
@@ -149,6 +163,9 @@ impl Env for SystemEnv {
         // A child may exit between try_wait and kill. Reap in either case.
         let kill = child.kill();
         let wait = child.wait();
+        if wait.is_ok() {
+            job.staging.disable_cleanup(false);
+        }
         if let Err(e) = kill.and(wait) {
             return Err(format!("{failure}; stopping the child: {e}"));
         }

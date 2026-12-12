@@ -659,7 +659,6 @@ impl<E: Env> Lifecycle<E> {
         source.replication_timestamp = header.unwrap_or_else(|| mtime(&source));
         pbf.rewind().map_err(|e| e.to_string())?;
         let gol = self.new_gol_name().map_err(|e| e.to_string())?;
-        let path = dir.join(&gol);
         let state = State {
             gol: gol.clone(),
             source,
@@ -677,20 +676,28 @@ impl<E: Env> Lifecycle<E> {
         )
         .store(&dir)
         .map_err(|e| format!("cannot record build attempt: {e}"))?;
-        self.check_running()?;
-        self.env.build(builder::Build {
+        // regol creates its spill directory and temporary output beside the
+        // destination. Own only this attempt, never sweep by filename.
+        let mut staging = tempfile::Builder::new()
+            .prefix(".regol-build-")
+            .tempdir_in(&dir)
+            .map_err(|e| format!("cannot create build directory: {e}"))?;
+        let job = builder::Build {
             pbf,
-            out: &path,
+            staging: &mut staging,
             lock: &self.lock,
             memory_limit_mib: self.config.build_memory_mib,
             timeout: Duration::from_secs(self.config.build_timeout_seconds),
             stopping: &self.stopping,
-        })?;
+        };
+        let path = job.out();
+        self.check_running()?;
+        self.env.build(job)?;
+        self.check_running()?;
         let file = regular_file(&path).map_err(|e| e.to_string())?;
         let library = map_gol(&file)?;
         smoke_test(&library)?;
         file.sync_all()
-            .and_then(|_| self.lock.sync_all())
             .map_err(|e| format!("cannot sync new GOL: {e}"))?;
 
         // Retain a whole prior generation. On first build make a second,
@@ -707,6 +714,11 @@ impl<E: Env> Lifecycle<E> {
             .filter(|old| old.gol != previous.gol && old.gol != state.gol)
             .filter(|old| open_recorded(&dir, old).is_ok());
         self.check_running()?;
+        // Never overwrite an existing generation. From this point a failed
+        // manifest update can be ambiguous, so preserve the published link.
+        fs::hard_link(&path, dir.join(&gol))
+            .and_then(|_| self.lock.sync_all())
+            .map_err(|e| format!("cannot publish new GOL: {e}"))?;
         Recorded {
             serving: Some(previous.clone()),
             backoff: None,

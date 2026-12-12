@@ -105,9 +105,9 @@ known typed ID again inside its bounds and runs a 0.001° count query at their
 centre. A sparse box can legitimately contain zero nodes.
 
 Give `REGOL_DATA_DIR` exclusively to this server on a local filesystem with
-file locks and durable rename. For bind mounts, use a private directory owned
-by the runtime user (65532 in the image), with mode 0700. The path and its
-parents must be trusted. Never modify a mapped GOL. The server binds its
+file locks, hard links and durable rename. For bind mounts, use a private
+directory owned by the runtime user (65532 in the image), with mode 0700.
+The path and its parents must be trusted. Never modify a mapped GOL. The server binds its
 listener first and locks the directory for its lifetime. A build inherits
 that lock across exec. On Linux the kernel sends the child SIGKILL if its
 parent dies. The child checks the parent PID after arming the signal so
@@ -120,8 +120,15 @@ retain the previous GOL and unlink only the older recorded generation after
 both writes succeed. Startup tries the previous manifest if the primary or
 its GOL cannot be read. An invalid record without a usable fallback stops
 rebuilds. Check the log, restore a known-good manifest and GOL together,
-then restart. Unknown GOLs and interrupted build files stay on disk. Inspect
-them offline before removing any. Never infer freshness from a filename.
+then restart.
+
+Each attempt gets a private `.regol-build-*` directory for the output and
+spill files. Once the child has been reaped, the server removes that directory
+on failure or links the validated GOL into place and removes the staging
+files. A server crash or an unconfirmed child exit can leave staging files.
+Unknown GOLs and generations whose manifest publication may have failed
+stay on disk. Inspect leftovers offline before removing any. Never infer
+freshness from a filename.
 
 The server records an interrupted attempt before spawning the build. A
 failure, panic or watchdog timeout keeps the serving GOL and retries after
