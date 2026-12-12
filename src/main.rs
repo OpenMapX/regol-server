@@ -154,6 +154,23 @@ async fn run_server(
             lifecycle.run();
             drop(finished);
         })?;
+    let thread = worker.thread().clone();
+    let stop_worker = move || {
+        stopping.store(true, std::sync::atomic::Ordering::Release);
+        thread.unpark();
+    };
+    // The main thread can block writing the startup log. Monitor the worker
+    // here too, so its expected exit cannot race the shutdown notification.
+    let stop_on_signal = stop_worker.clone();
+    let shutdown = tokio::spawn(async move {
+        tokio::select! {
+            _ = ended => return Err("the GOL lifecycle thread ended"),
+            _ = terminate.recv() => {},
+            _ = interrupt.recv() => {},
+        }
+        stop_on_signal();
+        Ok(())
+    });
     let interpreter = Interpreter::new(handle, Limits::from_config(&config));
     tracing::info!(listen = %config.listen, "serving");
     let (drain, draining) = tokio::sync::oneshot::channel::<()>();
@@ -164,21 +181,17 @@ async fn run_server(
         .into_future();
     tokio::pin!(server);
     let result = tokio::select! {
-        _ = terminate.recv() => None,
-        _ = interrupt.recv() => None,
-        result = &mut server => Some(result),
-        _ = ended => {
-            tracing::error!("the GOL lifecycle thread ended; exiting");
-            std::process::exit(70);
+        result = &mut server => {
+            stop_worker();
+            result
         }
-    };
-    stopping.store(true, std::sync::atomic::Ordering::Release);
-    worker.thread().unpark();
-    let result = match result {
-        Some(result) => result,
-        None => {
-            tracing::info!("shutting down");
+        reason = shutdown => {
+            if let Err(error) = reason.unwrap_or(Err("the signal task failed")) {
+                tracing::error!("{error}; exiting");
+                std::process::exit(70);
+            }
             let _ = drain.send(());
+            tracing::info!("shutting down");
             tokio::time::timeout(HTTP_GRACE, &mut server)
                 .await
                 .unwrap_or_else(|_| {

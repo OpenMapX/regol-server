@@ -995,6 +995,7 @@ fn sigterm_before_http_startup_interrupts_the_first_build() {
         process::{Pid, Signal, kill_process},
     };
     use std::{io, io::Read, process::Command};
+    const INTERRUPTED: &str = "build interrupted by shutdown";
 
     // A full stderr pipe holds the main thread at the "serving" log before
     // its first HTTP poll. The worker can still record the first build.
@@ -1021,6 +1022,14 @@ fn sigterm_before_http_startup_interrupts_the_first_build() {
     let lock = File::open(&setup.config.data_dir).unwrap();
     assert!(lock.try_lock().is_err());
     kill_process(Pid::from_child(&server.0), Signal::TERM).unwrap();
+    // The worker persists the interruption before logging it. Keep stderr
+    // full until then so the main thread cannot help process the signal.
+    wait_until(|| {
+        Recorded::load(&setup.config.data_dir)
+            .unwrap()
+            .backoff
+            .is_some_and(|backoff| backoff.message == INTERRUPTED)
+    });
     logs.read_exact(&mut vec![0; padding]).unwrap();
     wait_until(|| server.0.try_wait().unwrap().is_some());
     let status = server.0.wait().unwrap();
@@ -1029,10 +1038,7 @@ fn sigterm_before_http_startup_interrupts_the_first_build() {
     lock.try_lock().unwrap();
     let recorded = Recorded::load(&setup.config.data_dir).unwrap();
     assert!(recorded.serving.is_none());
-    assert_eq!(
-        recorded.backoff.unwrap().message,
-        "build interrupted by shutdown"
-    );
+    assert_eq!(recorded.backoff.unwrap().message, INTERRUPTED);
     // Only the durable backoff remains, with no staging files or generation.
     assert_eq!(fs::read_dir(&setup.config.data_dir).unwrap().count(), 1);
 }
