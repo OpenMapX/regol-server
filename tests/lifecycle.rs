@@ -1041,6 +1041,7 @@ fn shutdown_stops_polling_before_draining_an_unread_response() {
         .parse()
         .unwrap();
     assert!(size > 8_000_000, "{size}");
+    let signalled = std::time::Instant::now();
     assert!(
         Command::new("kill")
             .args(["-TERM", &server.0.id().to_string()])
@@ -1060,6 +1061,12 @@ fn shutdown_stops_polling_before_draining_an_unread_response() {
         server.0.try_wait().unwrap().is_some()
     });
     assert!(server.0.wait().unwrap().success());
+    let elapsed = signalled.elapsed();
+    assert!(
+        elapsed <= Duration::from_millis(4500),
+        "shutdown took {elapsed:?}"
+    );
+    assert!(logged("HTTP drain timed out"));
     assert!(!logged("built GOL") && !logged("new GOL in service"));
     drop(reader);
 }
