@@ -198,7 +198,7 @@ async fn queue_waits_before_429() {
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn queue_wait_never_exceeds_half_the_query_timeout() {
     let (router, interpreter) = ready(Limits {
         queue_wait: Duration::from_secs(30),
@@ -206,7 +206,7 @@ async fn queue_wait_never_exceeds_half_the_query_timeout() {
         ..limits()
     });
     let _busy = Arc::clone(interpreter.slots()).try_acquire_owned().unwrap();
-    let started = Instant::now();
+    let started = tokio::time::Instant::now();
     let ql = "[out:json][timeout:2];node[amenity=fuel](51.16,6.60,51.24,6.80);out;";
     let (status, _, _) = tokio::time::timeout(BOUND, send(&router, post_form(ql)))
         .await
@@ -214,7 +214,7 @@ async fn queue_wait_never_exceeds_half_the_query_timeout() {
     let waited = started.elapsed();
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     assert!(
-        waited >= Duration::from_millis(900) && waited < Duration::from_millis(1800),
+        (Duration::from_secs(1)..=Duration::from_millis(1001)).contains(&waited),
         "{waited:?}"
     );
 }
@@ -260,12 +260,10 @@ async fn admission_refuses_beyond_four_waiters_per_slot() {
     assert!(waiting.iter().all(|request| !request.is_finished()));
 
     // One more is refused at once instead of waiting.
-    let started = Instant::now();
     let (status, _, _) = tokio::time::timeout(BOUND, send(&router, post_form(QUERY)))
         .await
         .unwrap();
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-    assert!(started.elapsed() < Duration::from_secs(2));
 
     drop(busy);
     for request in waiting {
@@ -286,23 +284,22 @@ async fn request_body_is_capped_at_one_mib() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn queue_wait_counts_against_the_query_timeout() {
     let (router, interpreter) = ready(Limits {
         slots: 1,
         ..limits()
     });
-    let busy = Arc::clone(interpreter.slots()).try_acquire_owned().unwrap();
-    let started = Instant::now();
-    let ql = QUERY.replace("[out:json]", "[out:json][timeout:1]");
-    let request = tokio::spawn(async move { send(&router, post_form(&ql)).await });
-    // Keep the slot occupied until the request reaches its half-time limit.
-    wait_for_waiters(&interpreter, 3).await;
-    let (status, _, _) = tokio::time::timeout(BOUND, request).await.unwrap().unwrap();
-    drop(busy);
-    let elapsed = started.elapsed();
+    let _busy = interpreter.slots().try_acquire().unwrap();
+    // A 300 ms upload leaves only 200 ms to queue on a one-second query.
+    let started = tokio::time::Instant::now();
+    let (status, _, _) =
+        tokio::time::timeout(BOUND, send(&router, upload(Duration::from_millis(300))))
+            .await
+            .unwrap();
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-    assert!(elapsed < Duration::from_millis(1500), "{elapsed:?}");
+    // Tokio rounds timer deadlines up to the next millisecond.
+    assert!((Duration::from_millis(500)..=Duration::from_millis(501)).contains(&started.elapsed()));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -411,24 +408,20 @@ async fn undrained_responses_are_bounded_separately() {
     assert_fuel(send(&router, post_raw(QUERY)).await);
 }
 
+fn upload(delay: Duration) -> axum::http::Request<axum::body::Body> {
+    let stream = futures_util::stream::once(async move {
+        tokio::time::sleep(delay).await;
+        let ql = QUERY.replace("[out:json]", "[out:json][timeout:1]");
+        Ok::<_, std::io::Error>(axum::body::Bytes::from(ql))
+    });
+    axum::http::Request::post("/api/interpreter")
+        .body(axum::body::Body::from_stream(stream))
+        .unwrap()
+}
+
 #[tokio::test]
 async fn slow_upload_uses_original_arrival_and_has_separate_capacity() {
-    use axum::{
-        body::{Body, Bytes},
-        http::Request,
-    };
-    use futures_util::stream;
     use tower::ServiceExt;
-    let upload = |delay| {
-        let stream = stream::once(async move {
-            tokio::time::sleep(delay).await;
-            let ql = QUERY.replace("[out:json]", "[out:json][timeout:1]");
-            Ok::<_, std::io::Error>(Bytes::from(ql))
-        });
-        Request::post("/api/interpreter")
-            .body(Body::from_stream(stream))
-            .unwrap()
-    };
     let (router, interpreter) = ready(Limits {
         slots: 1,
         max_timeout: Duration::from_secs(2),

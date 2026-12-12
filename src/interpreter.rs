@@ -501,7 +501,7 @@ impl Interpreter {
             .with_state(self)
     }
 
-    async fn answer(&self, ql: String, arrived: Instant, saturated: bool) -> Response {
+    async fn answer(&self, ql: String, arrived: tokio::time::Instant, saturated: bool) -> Response {
         if self.handle.current().is_none() {
             return not_ready();
         }
@@ -528,7 +528,7 @@ impl Interpreter {
         let timeout = self.limits.timeout_for(request.timeout());
         // The query's time runs from the request's arrival, so that the queue
         // wait and the execution together stay within its timeout.
-        let deadline = Deadline::new(arrived, timeout);
+        let deadline = Deadline::new(arrived.into_std(), timeout);
         let Some(permit) = self.acquire_slot(arrived, timeout, saturated).await else {
             return busy();
         };
@@ -548,7 +548,7 @@ impl Interpreter {
 
     async fn acquire_slot(
         &self,
-        arrived: Instant,
+        arrived: tokio::time::Instant,
         timeout: Duration,
         saturated: bool,
     ) -> Option<OwnedSemaphorePermit> {
@@ -641,7 +641,7 @@ async fn query_route(
     State(interpreter): State<Interpreter>,
     request: axum::extract::Request,
 ) -> Response {
-    let arrived = Instant::now();
+    let arrived = tokio::time::Instant::now();
     let saturated = interpreter.slots.available_permits() == 0;
     let Ok(buffer) = interpreter.uploads.clone().try_acquire_owned() else {
         return busy();
@@ -652,11 +652,8 @@ async fn query_route(
             .limits
             .max_timeout
             .clamp(Duration::from_secs(1), Duration::from_secs(15));
-        let body = match tokio::time::timeout_at(
-            (arrived + limit).into(),
-            Bytes::from_request(request, &()),
-        )
-        .await
+        let body = match tokio::time::timeout_at(arrived + limit, Bytes::from_request(request, &()))
+            .await
         {
             Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
             Ok(Err(rejection)) => return rejection.into_response(),
@@ -688,12 +685,10 @@ fn query_from_body(headers: &HeaderMap, body: &[u8]) -> Option<String> {
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| value.starts_with("application/x-www-form-urlencoded"))
         || body.starts_with(b"data=");
-    let data = form
-        .then(|| serde_urlencoded::from_bytes::<Vec<(String, String)>>(body).ok())
-        .flatten()
-        .and_then(|fields| fields.into_iter().find(|(key, _)| key == "data"))
-        .map(|(_, value)| value);
-    data.or_else(|| String::from_utf8(body.to_vec()).ok())
+    if form && let Some((_, value)) = form_urlencoded::parse(body).find(|(key, _)| key == "data") {
+        return Some(value.into_owned());
+    }
+    String::from_utf8(body.to_vec()).ok()
 }
 
 fn busy() -> Response {
@@ -829,7 +824,7 @@ mod tests {
         );
         let busy = interpreter.slots.try_acquire().unwrap();
         let mut pending =
-            Box::pin(interpreter.acquire_slot(Instant::now(), DEFAULT_TIMEOUT, false));
+            Box::pin(interpreter.acquire_slot(tokio::time::Instant::now(), DEFAULT_TIMEOUT, false));
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
         assert!(pending.as_mut().poll(&mut cx).is_pending());
         drop(busy);
@@ -896,6 +891,52 @@ mod tests {
         ] {
             assert!(!is_budget_error(message), "a budget: {message}");
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn large_form_stops_at_first_data_without_retaining_pairs() {
+        // Isolate the peak RSS measurement from other tests and their fixtures.
+        const PROBE: &str = "REGOL_TEST_FORM_RSS";
+        if std::env::var_os(PROBE).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env(PROBE, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let peak_kib = || {
+            std::fs::read_to_string("/proc/self/status")
+                .unwrap()
+                .lines()
+                .find(|line| line.starts_with("VmHWM:"))
+                .unwrap()
+                .split_whitespace()
+                .nth(1)
+                .unwrap()
+                .parse::<u64>()
+                .unwrap()
+        };
+        let mut form = HeaderMap::new();
+        form.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/x-www-form-urlencoded"),
+        );
+        let mut body = "x&".repeat(250_000);
+        body.push_str("d%61ta=out+ids%3B&data=wrong&");
+        body.push_str(&"x&".repeat((MAX_REQUEST_BYTES - body.len()) / 2));
+        let before = peak_kib();
+        assert_eq!(
+            query_from_body(&form, body.as_bytes()).as_deref(),
+            Some("out ids;")
+        );
+        let growth = peak_kib().saturating_sub(before);
+        assert!(
+            growth < 8 * 1024,
+            "form decoding grew peak RSS by {growth} KiB"
+        );
     }
 
     #[test]

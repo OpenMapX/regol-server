@@ -972,6 +972,7 @@ dependencies = [
  "axum",
  "clap",
  "flate2",
+ "form_urlencoded",
  "futures-util",
  "http-body-util",
  "prost",
