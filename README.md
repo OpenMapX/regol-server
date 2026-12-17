@@ -6,8 +6,8 @@ an Overpass-style static error. It builds its GOL from one OSM PBF and swaps in
 a new one without downtime when the PBF changes.
 
 This repository pins the OpenMapX regol fork at
-[`f9bb7525`](https://github.com/OpenMapX/regol/commit/f9bb75253fffc8a6acc31ca52c82c36023a05f3b)
-on `openmapx-integration` for output modifiers, ID filters and intersected
+[`9fef8407`](https://github.com/OpenMapX/regol/commit/9fef84075fd08d16acc1233304b42f7be782c2ad)
+on `openmapx-integration-0.5` for output modifiers, ID filters and intersected
 way membership. ID filters respect the global bounding box. The engine
 rejects ID zero and explicit geometry flags on count output. See the
 [upstream discussion](https://github.com/regol-gis/regol/issues/25).
@@ -89,7 +89,7 @@ one, such as an `osmium extract`, gives the file's mtime instead, which the
 | `REGOL_MAX_TIMEOUT_SECONDS` | 180; at most 3600 |
 | `REGOL_MAX_CONCURRENT_QUERIES` | available CPU count |
 | `REGOL_QUEUE_WAIT_SECONDS` | 15 |
-| `REGOL_BUILD_MEMORY_MIB` | 60 % of the cgroup `memory.max`; 2048 MiB if unlimited |
+| `REGOL_BUILD_MEMORY_MIB` | 25% of the cgroup `memory.max`, or 2048 MiB if unlimited |
 | `REGOL_BUILD_TIMEOUT_SECONDS` | 21600 (6 hours) |
 | `REGOL_SOURCE_POLL_SECONDS` | 300 |
 
@@ -149,8 +149,13 @@ remaining connections and joins the lifecycle thread before exiting.
 The HTTP deadline does not cut short a file sync or publication. A lifecycle
 thread that terminates unexpectedly causes the server to exit.
 
-`REGOL_BUILD_MEMORY_MIB` controls when the builder spills to disk. RSS can
-exceed it. The child requests `oom_score_adj=1000` on Linux as a best-effort
+`REGOL_BUILD_MEMORY_MIB` controls when the builder spills to disk. In an
+8 GiB container the default is 2048 MiB. Peak memory can be several times
+that amount. If you set a higher threshold for 0.1.x, consider removing
+the override before upgrading. The server keeps answering queries from
+the old GOL while it builds the replacement.
+
+The child requests `oom_score_adj=1000` on Linux as a best-effort
 preference for individual OOM kills. An OOM can still kill the server, and
 a cgroup-wide kill can terminate both processes.
 

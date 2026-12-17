@@ -931,8 +931,8 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "regol"
-version = "0.4.1"
-source = "git+https://github.com/OpenMapX/regol?rev=f9bb75253fffc8a6acc31ca52c82c36023a05f3b#f9bb75253fffc8a6acc31ca52c82c36023a05f3b"
+version = "0.5.0"
+source = "git+https://github.com/OpenMapX/regol?rev=9fef84075fd08d16acc1233304b42f7be782c2ad#9fef84075fd08d16acc1233304b42f7be782c2ad"
 dependencies = [
  "anyhow",
  "crc32c",
@@ -952,8 +952,8 @@ dependencies = [
 
 [[package]]
 name = "regol-overpass"
-version = "0.4.1"
-source = "git+https://github.com/OpenMapX/regol?rev=f9bb75253fffc8a6acc31ca52c82c36023a05f3b#f9bb75253fffc8a6acc31ca52c82c36023a05f3b"
+version = "0.5.0"
+source = "git+https://github.com/OpenMapX/regol?rev=9fef84075fd08d16acc1233304b42f7be782c2ad#9fef84075fd08d16acc1233304b42f7be782c2ad"
 dependencies = [
  "geo",
  "rayon",
@@ -966,7 +966,7 @@ dependencies = [
 
 [[package]]
 name = "regol-server"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "arc-swap",
  "axum",
