@@ -3,11 +3,11 @@ version = 2
 [licenses]
 version = 2
 # Keep in step with `accepted` in about.toml.
-allow = ["Apache-2.0", "MIT", "BSD-3-Clause", "Unicode-3.0"]
+allow = ["Apache-2.0", "MIT", "BSD-3-Clause", "Unicode-3.0", "Zlib"]
 [bans]
 multiple-versions = "warn"
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
 required-git-spec = "rev"
-allow-git = ["https://github.com/OpenMapX/regol?rev=f9bb75253fffc8a6acc31ca52c82c36023a05f3b"]
+allow-git = ["https://github.com/OpenMapX/regol?rev=9fef84075fd08d16acc1233304b42f7be782c2ad"]

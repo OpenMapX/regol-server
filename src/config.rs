@@ -48,10 +48,11 @@ impl Config {
                 "REGOL_MAX_TIMEOUT_SECONDS: at most {MAX_TIMEOUT_SECONDS}"
             )));
         }
+        // The spill threshold excludes worker buffers and the live query server.
         let memory = std::fs::read_to_string(cgroup_path)
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
-            .map(|bytes| (bytes / 1024 / 1024) * 60 / 100)
+            .map(|bytes| bytes / (1024 * 1024) / 4)
             .unwrap_or(2048)
             .max(1);
         let concurrency = number(
@@ -117,8 +118,15 @@ mod tests {
     }
     #[test]
     fn build_memory_from_cgroup() {
-        assert_eq!(config(&[], "8589934592").unwrap().build_memory_mib, 4915);
+        assert_eq!(config(&[], "8589934592").unwrap().build_memory_mib, 2048);
+        assert_eq!(config(&[], "4294967296").unwrap().build_memory_mib, 1024);
         assert_eq!(config(&[], "max").unwrap().build_memory_mib, 2048);
+        assert_eq!(
+            config(&[("REGOL_BUILD_MEMORY_MIB", "3000")], "8589934592")
+                .unwrap()
+                .build_memory_mib,
+            3000
+        );
     }
     #[test]
     fn invalid_number_rejected() {
