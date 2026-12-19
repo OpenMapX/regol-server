@@ -5,6 +5,8 @@ GOL files. It answers the Overpass QL subset that OpenMapX uses; other QL gets
 an Overpass-style static error. It builds its GOL from one OSM PBF and swaps in
 a new one without downtime when the PBF changes.
 
+OpenMapX maintains regol-server independently of the core regol project.
+
 This repository pins the OpenMapX regol fork at
 [`9fef8407`](https://github.com/OpenMapX/regol/commit/9fef84075fd08d16acc1233304b42f7be782c2ad)
 on `openmapx-integration-0.5` for output modifiers, ID filters and intersected
