@@ -14,7 +14,6 @@ COPY Cargo.toml Cargo.lock build.rs about.toml about.hbs ./
 COPY src ./src
 COPY tests/fixtures/area.osm.pbf ./tests/fixtures/area.osm.pbf
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/src/target \
     cargo auditable build --locked --release ${BUILD_JOBS:+--jobs "$BUILD_JOBS"} \
  && install -D target/release/regol-server /out/regol-server \
