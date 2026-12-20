@@ -1,18 +1,12 @@
 #!/usr/bin/env python3
-"""Check what cargo-deny cannot: the locked regol revision and the licence lists.
-
-cargo-deny's `allow-git` matches the repository URL and ignores `?rev=`, so
-this script asserts that Cargo.lock resolves regol and regol-overpass to the
-revision that Cargo.toml's [patch.crates-io] and deny.toml name. It also checks
-that deny.toml's `allow` and about.toml's `accepted` licence lists agree.
-"""
+"""Check the locked regol crates and the licence lists."""
 
 import sys
 import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-REPOSITORY = "https://github.com/OpenMapX/regol"
+REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 CRATES = ("regol", "regol-overpass")
 
 
@@ -23,25 +17,17 @@ def load(name):
 
 def main():
     errors = []
-    manifest, lock, deny, about = (
-        load(name) for name in ("Cargo.toml", "Cargo.lock", "deny.toml", "about.toml")
-    )
+    lock, deny, about = (load(name) for name in ("Cargo.lock", "deny.toml", "about.toml"))
 
-    patch = manifest.get("patch", {}).get("crates-io", {})
-    revs = {patch.get(crate, {}).get("rev") for crate in CRATES}
-    if len(revs) != 1 or None in revs:
-        errors.append(f"Cargo.toml must patch {', '.join(CRATES)} to one rev, found {revs}")
-    rev = next(iter(revs))
-
-    allowed = deny.get("sources", {}).get("allow-git", [])
-    if allowed != [f"{REPOSITORY}?rev={rev}"]:
-        errors.append(f"deny.toml allow-git is {allowed}, expected [{REPOSITORY}?rev={rev}]")
-
-    expected = f"git+{REPOSITORY}?rev={rev}#{rev}"
+    versions = set()
     for crate in CRATES:
-        sources = [p.get("source") for p in lock.get("package", []) if p["name"] == crate]
-        if sources != [expected]:
-            errors.append(f"Cargo.lock resolves {crate} to {sources}, expected [{expected}]")
+        packages = [p for p in lock["package"] if p["name"] == crate]
+        if len(packages) != 1 or packages[0].get("source") != REGISTRY:
+            errors.append(f"Cargo.lock must resolve {crate} to one crates.io release")
+        else:
+            versions.add(packages[0]["version"])
+    if len(versions) > 1:
+        errors.append(f"regol and regol-overpass versions differ: {sorted(versions)}")
 
     deny_licences = deny.get("licenses", {}).get("allow", [])
     about_licences = about.get("accepted", [])
@@ -54,7 +40,7 @@ def main():
         print(f"error: {error}", file=sys.stderr)
     if errors:
         return 1
-    print(f"regol pinned to {rev}; licence lists agree")
+    print("regol versions and licence lists agree")
     return 0
 
 

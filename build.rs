@@ -1,5 +1,4 @@
-//! Expose the locked regol version, including the git revision of a fork pin,
-//! as `REGOL_VERSION` for the generator string and the build fingerprint.
+//! Expose the locked regol version for the generator string and build fingerprint.
 
 fn main() {
     println!("cargo:rerun-if-changed=Cargo.lock");
@@ -7,14 +6,8 @@ fn main() {
     let version = lock
         .split("[[package]]")
         .find(|block| field(block, "name") == Some("regol"))
-        .map(|block| {
-            let version = field(block, "version").expect("regol version in Cargo.lock");
-            match field(block, "source").and_then(|source| source.split_once('#')) {
-                Some((_, rev)) => format!("{version}+{}", &rev[..rev.len().min(7)]),
-                None => version.to_owned(),
-            }
-        })
-        .expect("regol in Cargo.lock");
+        .and_then(|block| field(block, "version"))
+        .expect("regol version in Cargo.lock");
     println!("cargo:rustc-env=REGOL_VERSION={version}");
 }
 

@@ -9,5 +9,3 @@ multiple-versions = "warn"
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-required-git-spec = "rev"
-allow-git = ["https://github.com/OpenMapX/regol?rev=9fef84075fd08d16acc1233304b42f7be782c2ad"]

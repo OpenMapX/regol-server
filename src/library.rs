@@ -815,7 +815,7 @@ fn smoke_test(library: &Gol) -> Result<(), String> {
     let bounds = feature
         .bounds()
         .map_err(|e| format!("cannot read the GOL: {e}"))?;
-    // This fork exposes feature bounds, not snapshot bounds. Require a
+    // regol exposes feature bounds, not snapshot bounds. Require a
     // second, spatially indexed read of the same object even in a sparse box.
     let reread = library
         .feature_set()

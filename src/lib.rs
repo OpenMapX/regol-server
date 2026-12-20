@@ -17,7 +17,7 @@ use axum::{
 
 /// This server's version.
 pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
-/// The locked regol version, with the short git revision for a fork pin.
+/// The locked regol version.
 pub const REGOL_VERSION: &str = env!("REGOL_VERSION");
 
 /// Every response names the engine, so that the OpenMapX client can tell a

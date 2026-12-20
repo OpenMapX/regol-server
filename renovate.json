@@ -7,7 +7,7 @@
   "minimumReleaseAge": "14 days",
   "packageRules": [
     {
-      "description": "regol is pinned to the OpenMapX fork through [patch.crates-io]; move to crates.io by hand",
+      "groupName": "regol crates",
       "matchPackageNames": [
         "regol",
         "regol-overpass"

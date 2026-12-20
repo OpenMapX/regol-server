@@ -7,12 +7,8 @@ a new one without downtime when the PBF changes.
 
 OpenMapX maintains regol-server independently of the core regol project.
 
-This repository pins the OpenMapX regol fork at
-[`9fef8407`](https://github.com/OpenMapX/regol/commit/9fef84075fd08d16acc1233304b42f7be782c2ad)
-on `openmapx-integration-0.5` for output modifiers, ID filters and intersected
-way membership. ID filters respect the global bounding box. The engine
-rejects ID zero and explicit geometry flags on count output. See the
-[upstream discussion](https://github.com/regol-gis/regol/issues/25).
+ID filters respect the global bounding box. The engine rejects ID zero and
+explicit geometry flags on count output.
 
 The service has no authentication. Run it on a trusted network and restrict
 access to trusted clients. Keep the PBF mount read-only. Replace the source
@@ -216,12 +212,9 @@ answer fails. `winter-sports-areas` is 0: the fixture area has no
 `tests/corpus.rs`, the CI image job and `corpus-weekly.yml` pass this file
 with `--expectations` and expect every entry to pass.
 
-regol and regol-overpass come from one revision of the fork, set in
-`Cargo.toml`'s `[patch.crates-io]` and in `deny.toml`'s `allow-git`. cargo-deny
-matches `allow-git` by repository URL only and ignores `?rev=`, so
-`scripts/check-pins.py` (a CI job) asserts that `Cargo.lock` resolves both
-crates to that revision, and that `deny.toml`'s licence list matches
-`about.toml`'s.
+Update `regol` and `regol-overpass` together. CI runs `scripts/check-pins.py`
+to check that `Cargo.lock` resolves both crates to the same crates.io release
+and that the licence lists in `deny.toml` and `about.toml` agree.
 
 regol-overpass reports its budgets only as message text. When updating the
 pin, review `BUDGET_MESSAGES`, `REGOL_BUDGET_LIMITS` and their tests in
