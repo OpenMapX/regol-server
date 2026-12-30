@@ -38,10 +38,27 @@ jobs:
           tags: regol-server:corpus
           cache-from: type=gha
 
+      # The minimum counts were measured for the committed queries. A query that
+      # OpenMapX has changed or added since then only needs to answer.
+      - name: Select the minimum counts of unchanged queries
+        run: |
+          jq --slurpfile upstream openmapx-corpus.json --slurpfile expectations corpus/expectations.json '
+            (map({key: .id, value: .ql}) | from_entries) as $committed
+            | [$upstream[0][] | select($committed[.id] == .ql) | .id] as $unchanged
+            | $expectations[0] | with_entries(select(.key | IN($unchanged[])))
+          ' corpus/openmapx.json > expectations.json
+          outdated=$(jq --raw-output --slurpfile expectations expectations.json '
+            [.[].id | select($expectations[0][.] == null)] | join(", ")
+          ' openmapx-corpus.json)
+          if [ -n "$outdated" ]; then
+            echo "::notice::Changed or new in OpenMapX, run without a minimum count: $outdated"
+          fi
+
       - name: Run the corpus
         run: |
-          docker run --rm -i regol-server:corpus corpus /dev/stdin \
-            --expectations /usr/share/regol/corpus-expectations.json < openmapx-corpus.json
+          docker run --rm -i --volume "$PWD/expectations.json:/expectations.json:ro" \
+            regol-server:corpus corpus /dev/stdin \
+            --expectations /expectations.json < openmapx-corpus.json
 
   report:
     needs: corpus
