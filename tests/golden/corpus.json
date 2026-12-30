@@ -16,8 +16,12 @@
     "sha256": "25fe2ec0333b661516e75b385f3a48e50b5d2d8d046bec30fe3f75ece3e6d227"
   },
   "nautical": {
-    "count": 7,
-    "sha256": "610e21dafc0b04a4fbe0a01699a4315d12abf24ad3271d366fa916e6a281efab"
+    "count": 1,
+    "sha256": "b43c8ec421eb970e663bf5192a11e827f92591fe65eedac366030cc6fe54ffc1"
+  },
+  "nautical-harbours": {
+    "count": 11,
+    "sha256": "862dddfad387f9526dbcf4d3d18aa80a1f3a201b640a7b95b0dbad62853322b4"
   },
   "neighborhoods": {
     "count": 56,
@@ -43,9 +47,17 @@
     "count": 32,
     "sha256": "49dcab6b2ca37ade2d6a3bc4183fe8378e434d4e94e3e8df4aa987f7bdb628cb"
   },
+  "poi-preset-list": {
+    "count": 93,
+    "sha256": "577940153252499e45499550ffaddd36fe16dfb0c15d75cd62acdf07b116873d"
+  },
   "poi-text": {
     "count": 15,
     "sha256": "c44d068fa6402943ed1beb310d29766b3f158569d4884adbf5a2374bdde11114"
+  },
+  "poi-text-punctuation": {
+    "count": 0,
+    "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
   },
   "stop-area": {
     "count": 10,

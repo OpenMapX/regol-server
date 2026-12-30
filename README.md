@@ -209,8 +209,11 @@ its format stays OpenMapX's. `corpus/expectations.json` gives each entry a
 `minElements`, the element count measured on the fixture GOL, so that an empty
 answer fails. `winter-sports-areas` is 0: the fixture area has no
 `landuse=winter_sports` or `site=piste` features.
-`tests/corpus.rs`, the CI image job and `corpus-weekly.yml` pass this file
-with `--expectations` and expect every entry to pass.
+`poi-text-punctuation` is 0 too: no place there is named "Neuss (Hbf.)".
+`tests/corpus.rs` and the CI image job pass this file with `--expectations`
+and expect every entry to pass. `corpus-weekly.yml` applies a count only while
+OpenMapX's query still equals the committed copy. It lists changed and new
+queries in a notice; they only need to answer until the copy is updated.
 
 Update `regol` and `regol-overpass` together. CI runs `scripts/check-pins.py`
 to check that `Cargo.lock` resolves both crates to the same crates.io release
